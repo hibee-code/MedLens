@@ -1,5 +1,5 @@
 """Accounts (decision log, "Accounts: consumers sign themselves up, staff are invited"):
-consumers sign in with a code by SMS or e-mail; staff never sign in with a code, need MFA and
+consumers sign in with an e-mailed code; staff never sign in with a code, need MFA and
 join through an organization (the public registration form, verified by a platform admin, or
 an invitation); password resets, adding an address, and the e-mail channel's failure modes."""
 
@@ -76,30 +76,39 @@ async def test_consumers_sign_in_with_an_emailed_code(api: Api) -> None:
 
 
 async def test_staff_never_sign_in_with_a_code(api: Api) -> None:
-    """A staff account has e-mail, password and MFA: neither an SMS nor an e-mail code opens it."""
-    phone = new_phone()
-    staff = await api.create_user(phone=phone)
+    """A staff account has e-mail, password and MFA: an e-mailed code does not open it."""
+    staff = await api.create_user()
     organization = await api.create_org(OrganizationType.PHARMACY)
     await api.add_member(staff, organization, RoleName.PHARMACY_STAFF)
     assert staff.email is not None
 
     by_email = await api.client.post("/api/v1/auth/email-otp/request", json={"email": staff.email})
-    by_sms = await api.client.post("/api/v1/auth/otp/request", json={"phone": phone})
 
-    assert (by_email.status_code, by_sms.status_code) == (202, 202)  # the same answers
-    assert api.emails_to(staff.email) == []  # but no codes
-    assert all(to != phone for to, _ in api.resources.sms.sent)  # type: ignore[attr-defined]
+    assert by_email.status_code == 202  # the same answer as for anyone
+    assert api.emails_to(staff.email) == []  # but no code
+
+
+async def test_sms_sign_in_is_gone(api: Api) -> None:
+    """MedLens sends no SMS (decision log, "E-mail only: SMS removed")."""
+    request = await api.client.post("/api/v1/auth/otp/request", json={"phone": "08031234567"})
+    verify = await api.client.post(
+        "/api/v1/auth/otp/verify", json={"phone": "08031234567", "code": "123456"}
+    )
+
+    assert (request.status_code, verify.status_code) == (404, 404)
 
 
 async def test_a_consumer_who_became_staff_cannot_use_an_earlier_code(api: Api) -> None:
-    phone = new_phone()
-    consumer = await api.create_user(phone=phone)
-    await api.client.post("/api/v1/auth/otp/request", json={"phone": phone})
-    code = api.last_code(phone)
+    consumer = await api.create_user()
+    assert consumer.email is not None
+    await api.client.post("/api/v1/auth/email-otp/request", json={"email": consumer.email})
+    code = api.last_email_code(consumer.email)
     organization = await api.create_org(OrganizationType.PHARMACY)
     await api.add_member(consumer, organization, RoleName.PHARMACY_STAFF)
 
-    refused = await api.client.post("/api/v1/auth/otp/verify", json={"phone": phone, "code": code})
+    refused = await api.client.post(
+        "/api/v1/auth/email-otp/verify", json={"email": consumer.email, "code": code}
+    )
 
     assert refused.status_code == 403
     assert "authenticator app" in refused.json()["detail"]
@@ -230,8 +239,13 @@ async def test_a_password_reset_sets_a_new_password_and_ends_every_session(api: 
     assert refreshed.status_code == 401  # signed out everywhere
 
 
-async def test_a_phone_account_adds_a_verified_address_and_sets_a_password(api: Api) -> None:
-    tokens = await api.otp_login(new_phone())
+async def test_an_older_phone_account_adds_a_verified_address_and_sets_a_password(
+    api: Api,
+) -> None:
+    """Accounts made by phone before SMS was removed sign in no more by phone: one that still has
+    a session adds an address and a password."""
+    phone_only = await api.create_user(no_email=True, phone=new_phone(), password=None)
+    tokens = {"access_token": api.token(phone_only)}
     headers = api.bearer(tokens["access_token"])
     email = address()
 
@@ -256,8 +270,8 @@ async def test_a_phone_account_adds_a_verified_address_and_sets_a_password(api: 
 async def test_an_address_of_another_account_cannot_be_added(api: Api) -> None:
     other = await api.create_user()
     assert other.email is not None
-    tokens = await api.otp_login(new_phone())
-    headers = api.bearer(tokens["access_token"])
+    phone_only = await api.create_user(no_email=True, phone=new_phone(), password=None)
+    headers = api.bearer(api.token(phone_only))
 
     asked = await api.client.post(
         "/api/v1/users/me/email", json={"email": other.email}, headers=headers

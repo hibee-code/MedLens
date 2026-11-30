@@ -16,7 +16,6 @@ from medlens.adapters.query_embedding import (
     CeleryReranker,
 )
 from medlens.adapters.s3 import S3Client, open_s3_client
-from medlens.adapters.sms import create_sms_adapter
 from medlens.adapters.storage import S3Storage
 from medlens.ai.gateway.cache import AnswerCache
 from medlens.ai.gateway.gateway import AsyncLLMGateway
@@ -30,7 +29,6 @@ from medlens.db.session import create_db_engine, create_session_factory
 from medlens.ports.email import EmailPort
 from medlens.ports.embedding import QueryEmbeddingPort
 from medlens.ports.rerank import RerankingPort
-from medlens.ports.sms import SMSPort
 from medlens.ports.storage import StoragePort
 from medlens.queue.backpressure import QueueDepth
 from medlens.ratelimit.limiter import SlidingWindowLimiter
@@ -44,7 +42,6 @@ class Resources:
     s3: S3Client
     s3_bucket: str
     keyring: JwtKeyRing
-    sms: SMSPort
     email: EmailPort
     storage: StoragePort
     broker_redis: Redis  # Celery's broker database: queue depths
@@ -68,8 +65,6 @@ async def open_resources(settings: Settings) -> AsyncIterator[Resources]:
         redis = create_redis_client(settings.redis, db=settings.redis.cache_db)
         stack.push_async_callback(redis.aclose)
         s3 = await stack.enter_async_context(open_s3_client(settings.s3))
-        sms = create_sms_adapter(settings.sms)
-        stack.push_async_callback(sms.aclose)
         email = create_email_adapter(settings.email)
         stack.push_async_callback(email.aclose)
         broker_redis = create_redis_client(settings.redis, db=settings.redis.broker_db)
@@ -87,7 +82,6 @@ async def open_resources(settings: Settings) -> AsyncIterator[Resources]:
             s3=s3,
             s3_bucket=settings.s3.bucket,
             keyring=JwtKeyRing(settings.auth),
-            sms=sms,
             email=email,
             storage=S3Storage(s3, settings.s3.bucket),
             broker_redis=broker_redis,

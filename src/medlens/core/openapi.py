@@ -61,7 +61,12 @@ Conventions:
 """.strip()
 
 API_TAGS: list[dict[str, str]] = [
-    {"name": "auth", "description": "Phone OTP, staff login with MFA, tokens and API keys."},
+    {
+        "name": "auth",
+        "description": (
+            "Consumer sign-in by e-mailed code, staff login with MFA, tokens and API keys."
+        ),
+    },
     {"name": "users", "description": "The signed-in user's profile, data export and erasure."},
     {
         "name": "organizations",

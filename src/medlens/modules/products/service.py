@@ -339,10 +339,23 @@ def _row_error(line: int, column: str, message: str, kind: str) -> dict[str, obj
 
 
 # --------------------------------------------------------------------------- reference images
+SELF_APPROVAL = (
+    "You uploaded this image: another reviewer must approve it. You may still reject it."
+)
+
+
 class ReferenceImageService:
-    def __init__(self, sessions: async_sessionmaker[AsyncSession], storage: StoragePort) -> None:
+    def __init__(
+        self,
+        sessions: async_sessionmaker[AsyncSession],
+        storage: StoragePort,
+        *,
+        allow_self_approval: bool = False,
+    ) -> None:
         self._sessions = sessions
         self._storage = storage
+        # Local and test only (settings refuse it elsewhere): the uploader may approve.
+        self._allow_self_approval = allow_self_approval
 
     async def upload(
         self,
@@ -424,18 +437,39 @@ class ReferenceImageService:
                 raise NotFound("Reference image not found.")
             if reference.status is not ReviewStatus.PENDING:
                 raise Conflict(f"This image was already {reference.status.value}.")
+            audit = AuditService(uow.session)
+            own_upload = reference.uploaded_by is not None and reference.uploaded_by == (
+                actor.user_id
+            )
+            if own_upload and status is ReviewStatus.APPROVED and not self._allow_self_approval:
+                # Second-person rule: an approved image changes what scans are compared with.
+                await audit.record(
+                    "reference_image.self_approval_refused",
+                    actor_user_id=actor.user_id,
+                    actor_org_id=_org_id(actor),
+                    resource_type="reference_image",
+                    resource_id=image_id,
+                    meta=meta,
+                )
+                await uow.commit()
+                raise Forbidden(SELF_APPROVAL)
             reference.status = status
             reference.verified_by = actor.user_id
             reference.reviewed_at = _now()
             product = await uow.session.get(Product, reference.product_id)
-            await AuditService(uow.session).record(
+            details: dict[str, object] = {"uploaded_by": str(reference.uploaded_by)}
+            if note:
+                details["note"] = note
+            if own_upload:
+                details["own_upload"] = True
+            await audit.record(
                 f"reference_image.{status.value}",
                 actor_user_id=actor.user_id,
                 actor_org_id=_org_id(actor),
                 resource_type="reference_image",
                 resource_id=image_id,
                 meta=meta,
-                details={"note": note} if note else None,
+                details=details,
             )
             if product is None:
                 raise NotFound(PRODUCT_NOT_FOUND)

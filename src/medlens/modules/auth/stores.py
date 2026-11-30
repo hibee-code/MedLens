@@ -15,7 +15,7 @@ from redis.exceptions import RedisError
 
 from medlens.cache.keys import redis_key
 from medlens.core.config import AuthSettings
-from medlens.core.crypto import ip_hash, keyed_digest, phone_lookup_hash
+from medlens.core.crypto import ip_hash, keyed_digest
 from medlens.core.security import constant_time_equal
 from medlens.modules.auth.metrics import REVOCATION_CHECKS_SKIPPED
 
@@ -27,49 +27,6 @@ class OtpResult(StrEnum):
     INVALID = "invalid"
     LOCKED = "locked"  # too many wrong attempts; a new code must be requested
     MISSING = "missing"  # expired or never issued
-
-
-class OtpStore:
-    """One pending code per phone, stored only as a keyed hash, with an attempt counter."""
-
-    def __init__(self, redis: Redis, settings: AuthSettings) -> None:
-        self._redis = redis
-        self._ttl = settings.otp_ttl_seconds
-        self._max_attempts = settings.otp_max_attempts
-
-    @staticmethod
-    def _key(phone: str) -> str:
-        return redis_key("otp", phone_lookup_hash(phone))
-
-    @staticmethod
-    def _digest(phone: str, code: str) -> str:
-        return keyed_digest(f"{phone}:{code}", purpose="otp")
-
-    async def issue(self, phone: str) -> str:
-        """A new 6-digit code; replaces any pending one (and its attempt count)."""
-        code = f"{secrets.randbelow(1_000_000):06d}"
-        key = self._key(phone)
-        async with self._redis.pipeline(transaction=True) as pipe:
-            pipe.delete(key)
-            pipe.hset(key, mapping={"digest": self._digest(phone, code), "attempts": 0})
-            pipe.expire(key, self._ttl)
-            await pipe.execute()
-        return code
-
-    async def check(self, phone: str, code: str) -> OtpResult:
-        key = self._key(phone)
-        stored = await self._redis.hget(key, "digest")
-        if stored is None:
-            return OtpResult.MISSING
-        # Count the attempt before comparing, so parallel guesses cannot exceed the limit.
-        attempts = await self._redis.hincrby(key, "attempts", 1)
-        if attempts > self._max_attempts:
-            return OtpResult.LOCKED
-        stored_digest = stored.decode() if isinstance(stored, bytes) else stored
-        if constant_time_equal(stored_digest, self._digest(phone, code)):
-            await self._redis.delete(key)
-            return OtpResult.OK
-        return OtpResult.INVALID
 
 
 class EmailCodeStore:

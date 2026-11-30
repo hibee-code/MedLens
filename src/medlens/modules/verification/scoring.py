@@ -147,7 +147,9 @@ _REGISTRATION_REASONS = {
 class WeightedRuleScorer:
     """v2: official alerts and recalls. v3: v2 plus the register-check signals (only when
     built with ``register_check=True``). "+barcode": the cloned-barcode signals (only with
-    ``barcode_check=True``). A name mismatch is reported as DETAILS_DO_NOT_MATCH_REGISTER."""
+    ``barcode_check=True``). "+visual": the visual check is scored (``visual_check=True``; the
+    pipeline withholds the signal otherwise). A name mismatch is reported as
+    DETAILS_DO_NOT_MATCH_REGISTER."""
 
     def __init__(
         self,
@@ -157,6 +159,7 @@ class WeightedRuleScorer:
         min_field_confidence: float = 0.6,
         register_check: bool = False,
         barcode_check: bool = False,
+        visual_check: bool = False,
     ) -> None:
         if not 0 < suspicious_threshold < high_priority_threshold <= 1:
             raise ValueError("thresholds must satisfy 0 < suspicious < high priority <= 1")
@@ -171,7 +174,9 @@ class WeightedRuleScorer:
             | (BARCODE_WEIGHTS if barcode_check else {})
         )
         version = "weighted-rules-v3" if register_check else "weighted-rules-v2"
-        self.version = f"{version}+barcode" if barcode_check else version
+        version = f"{version}+barcode" if barcode_check else version
+        # The pipeline passes the visual signal only when it is scored (visual_check_scoring).
+        self.version = f"{version}+visual" if visual_check else version
 
     def score(self, facts: ScoreInput) -> Score:
         if facts.quality_reasons:

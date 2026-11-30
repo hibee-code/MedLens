@@ -109,8 +109,8 @@ def normalize_batch_number(raw: str) -> str:
 # Nigerian mobile numbers -> E.164 (+234XXXXXXXXXX)
 #
 # Accepts 0803..., 803..., 234803..., +234803..., +234 (0) 803... with spaces, dashes, dots or
-# brackets. Only mobile ranges (070, 080, 081, 090, 091) are valid: phone numbers are used for
-# SMS OTP, which landlines cannot receive.
+# brackets. Only mobile ranges (070, 080, 081, 090, 091) are valid. MedLens sends no SMS: numbers
+# stored on older accounts are kept (encrypted) and can be searched by platform admins.
 # ---------------------------------------------------------------------------------------------
 _NG_MOBILE_NATIONAL_NUMBER = re.compile(r"^(?:70|80|81|90|91)\d{8}$")
 _PHONE_PUNCTUATION = re.compile(r"[\s\-.()]")

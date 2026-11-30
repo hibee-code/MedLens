@@ -1,6 +1,6 @@
 """E-mail adapters: console (local/test) and SMTP (any provider's SMTP server).
 
-The SMTP adapter follows the same policy as the SMS adapters (CLAUDE.md §6): a timeout, up to
+The SMTP adapter follows the policy for every external call (CLAUDE.md §6): a timeout, up to
 three attempts with jittered exponential backoff on temporary failures only (network errors,
 timeouts, 4xx SMTP replies), and a circuit breaker that opens after five consecutive failed
 sends. A refused message (5xx reply for the recipient) is not retried and does not trip the

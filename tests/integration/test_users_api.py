@@ -8,7 +8,7 @@ from medlens.modules.organizations.models import Membership, OrganizationType
 from medlens.modules.rbac.models import RoleName
 from medlens.modules.scans.models import Scan, Verdict
 from medlens.modules.users.models import User, UserStatus
-from tests.integration.api_support import Api, new_phone
+from tests.integration.api_support import Api, new_email
 
 pytestmark = pytest.mark.integration
 
@@ -33,8 +33,8 @@ async def test_read_and_update_profile(api: Api) -> None:
 
 
 async def test_erasure_removes_personal_data_and_keeps_scans(api: Api) -> None:
-    phone = new_phone()
-    session = await api.otp_login(phone)
+    email = new_email()
+    session = await api.code_login(email)
     headers = api.bearer(session["access_token"])
     user_id = (await api.client.get("/api/v1/users/me", headers=headers)).json()["id"]
     pharmacy = await api.create_org(OrganizationType.PHARMACY)
@@ -71,8 +71,8 @@ async def test_erasure_removes_personal_data_and_keeps_scans(api: Api) -> None:
         "/api/v1/auth/refresh", json={"refresh_token": session["refresh_token"]}
     )
     assert refresh.status_code == 401
-    # The phone number is free again: signing in creates a brand-new account.
-    fresh = await api.otp_login(phone)
+    # The address is free again: signing in creates a brand-new account.
+    fresh = await api.code_login(email)
     fresh_me = (
         await api.client.get("/api/v1/users/me", headers=api.bearer(fresh["access_token"]))
     ).json()

@@ -279,9 +279,9 @@ async def test_the_last_platform_admin_cannot_be_suspended(api: Api) -> None:
             auth = AuthService(
                 sessions=sessions,
                 keyring=resources.keyring,
-                sms=resources.sms,
                 redis=resources.redis,
                 settings=api.app.state.settings.auth,
+                email=resources.email,
             )
             service = UserAdminService(sessions, resources.redis, auth)
             with pytest.raises(Conflict, match="last active platform admin"):

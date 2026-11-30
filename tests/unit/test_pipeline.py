@@ -99,7 +99,8 @@ class DictCatalog:
     def reference_similarity(
         self, product_id: UUID, embedding: list[float], *, model_version: str
     ) -> float | None:
-        assert model_version == "fake-embedder-1"
+        # Cropped and full-photo vectors carry different versions (pack_crop.py).
+        assert model_version in {"fake-embedder-1", "fake-embedder-1+packcrop-v1"}
         return self.references.get(product_id)
 
 
@@ -124,12 +125,15 @@ def run(
     llm_enabled: bool = True,
     ocr: FakeOcr | None = None,
     register_check_scoring: bool = False,
+    visual_check_scoring: bool = False,
 ) -> tuple[object, FakeLLM]:
     key = image_key(pack.image)
     llm = FakeLLM({key: pack.llm_output} if pack.llm_output else {})
     pipeline = VerificationPipeline(
         catalog=catalog or DictCatalog(),
-        scorer=WeightedRuleScorer(register_check=register_check_scoring),
+        scorer=WeightedRuleScorer(
+            register_check=register_check_scoring, visual_check=visual_check_scoring
+        ),
         analyzer=FakeImageAnalysis({key: pack.assessment} if pack.assessment else {}),
         barcode=FakeBarcode(
             {key: [BarcodeRead("DataMatrix", pack.barcode)]} if pack.barcode else {}
@@ -138,7 +142,9 @@ def run(
         llm=llm,
         embedder=FakeEmbedder(),
         config=PipelineConfig(
-            llm_enabled=llm_enabled, register_check_scoring=register_check_scoring
+            llm_enabled=llm_enabled,
+            register_check_scoring=register_check_scoring,
+            visual_check_scoring=visual_check_scoring,
         ),
     )
     scan = ScanInput(uuid4(), pack.image, NOW, claimed_nafdac_number=pack.claimed, state=pack.state)
@@ -162,7 +168,7 @@ def test_a_genuine_pack_is_likely_genuine() -> None:
     assert result.match.method == "nafdac_number"
     assert result.batch == BATCH
     assert result.extraction.batch_number.source is FieldSource.BARCODE
-    assert result.signals[SignalName.VISUAL_MISMATCH].value == 0.0
+    assert result.visual_check["similarity"] == 0.93  # recorded, not scored (flag off)
     assert result.score.confidence > 0.7
     assert stage_outcomes(result) == {
         "quality": "ok",
@@ -466,19 +472,54 @@ def test_a_claimed_number_identifies_an_unreadable_pack() -> None:
 
 
 def test_without_reference_images_the_visual_signal_is_unavailable() -> None:
-    with_refs = outcome(Pack())
-    without = outcome(Pack(), DictCatalog(references={}))
+    with_refs = outcome(Pack(), visual_check_scoring=True)
+    without = outcome(Pack(), DictCatalog(references={}), visual_check_scoring=True)
 
     assert without.signals[SignalName.VISUAL_MISMATCH].value is None
     assert without.score.confidence < with_refs.score.confidence
     assert without.score.verdict is Verdict.LIKELY_GENUINE
 
 
-def test_a_visual_mismatch_is_suspicious() -> None:
-    result = outcome(Pack(), DictCatalog(references={PANADOL.id: 0.55}))
+def test_a_visual_mismatch_is_suspicious_when_the_visual_check_is_scored() -> None:
+    result = outcome(Pack(), DictCatalog(references={PANADOL.id: 0.55}), visual_check_scoring=True)
 
     assert result.signals[SignalName.VISUAL_MISMATCH].value == 1.0
     assert result.score.verdict is Verdict.SUSPICIOUS
+    assert result.score.scorer_version.endswith("+visual")
+    assert result.visual_check["counted"] is True
+
+
+def test_until_scored_the_visual_check_is_recorded_but_changes_no_verdict() -> None:
+    """Off by default: the owner approves calibrated thresholds first."""
+    result = outcome(Pack(), DictCatalog(references={PANADOL.id: 0.55}))
+    stored = result.signals_json()
+
+    assert result.score.verdict is Verdict.LIKELY_GENUINE
+    assert result.signals[SignalName.VISUAL_MISMATCH].value is None
+    assert not result.score.scorer_version.endswith("+visual")
+    assert stored["visual_check"]["similarity"] == 0.55
+    assert stored["visual_check"]["counted"] is False
+    assert stored["visual_check"]["model_version"] == "fake-embedder-1+packcrop-v1"
+    # The fake pack is no photo: no pack is detected and the full image is used, flagged.
+    assert stored["visual_check"]["pack_detected"] is False
+    assert stored["visual_check"]["no_pack_reason"] == "undecodable"
+
+
+def test_without_an_image_model_the_visual_check_says_so() -> None:
+    pipeline = VerificationPipeline(
+        catalog=DictCatalog(),
+        scorer=WeightedRuleScorer(),
+        analyzer=FakeImageAnalysis({}),
+        barcode=FakeBarcode({}),
+        ocr=FakeOcr({}),
+        llm=FakeLLM({}),
+        embedder=None,
+    )
+    scan = ScanInput(uuid4(), b"pack", NOW, claimed_nafdac_number="A4-1234")
+
+    result = pipeline.run(scan)
+
+    assert result.visual_check == {"similarity": None, "reason": "no_image_model", "counted": False}
 
 
 def test_the_signal_vector_is_stored_in_full() -> None:
@@ -487,7 +528,8 @@ def test_the_signal_vector_is_stored_in_full() -> None:
     assert set(data["signals"]) == {name.value for name in WEIGHTS}  # register ones: when on
     assert data["register_check"]["product_name"]["outcome"] == "matched"
     assert data["signals"]["counterfeit_alert"] == {"value": 0.0, "weight": 0.6}
-    assert data["signals"]["visual_mismatch"]["value"] == 0.0
+    assert data["signals"]["visual_mismatch"]["value"] is None  # recorded in visual_check
+    assert data["visual_check"]["similarity"] == 0.93
     assert data["match"]["method"] == "nafdac_number"
     assert data["stages"][0]["stage"] == "quality"
 

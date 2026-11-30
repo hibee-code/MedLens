@@ -1,7 +1,7 @@
 """Tracing (OpenTelemetry) and error reporting (Sentry). Both are off unless configured.
 
 * MEDLENS_OBSERVABILITY__OTLP_ENDPOINT (e.g. http://otel-collector:4318): spans for incoming
-  HTTP requests, SQL, Redis, outgoing HTTP (SMS, model API) and Celery tasks, exported over
+  HTTP requests, SQL, Redis, outgoing HTTP (model API) and Celery tasks, exported over
   OTLP/HTTP and sampled at MEDLENS_OBSERVABILITY__TRACES_SAMPLE_RATE (following the caller's
   decision when a request arrives with a trace). Log lines carry trace_id and span_id.
 * MEDLENS_OBSERVABILITY__SENTRY_DSN: unhandled errors from the API and the workers, without

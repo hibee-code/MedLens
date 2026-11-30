@@ -139,7 +139,7 @@ def redis_groups(redis_server: RedisContainer) -> dict[str, Any]:
 def app_settings(
     migrated_settings: Settings, database_groups: dict[str, Any], redis_groups: dict[str, Any]
 ) -> Settings:
-    """The migrated database plus a real Redis; SMS goes to the in-memory console adapter."""
+    """The migrated database plus a real Redis; e-mail goes to the in-memory console adapter."""
     return make_settings(database=database_groups, redis=redis_groups)
 
 

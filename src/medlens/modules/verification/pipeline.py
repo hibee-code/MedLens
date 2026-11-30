@@ -28,6 +28,7 @@ from datetime import date, datetime, timedelta
 from typing import Literal
 from uuid import UUID
 
+import structlog
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from medlens.core.identifiers import (
@@ -55,6 +56,7 @@ from medlens.modules.verification.extraction import (
     name_presence,
     parse_expiry,
 )
+from medlens.modules.verification.pack_crop import visual_embedding, visual_model_version
 from medlens.modules.verification.pack_details import details_from_readings, read_pack_details
 from medlens.modules.verification.register_check import (
     RegisterCheck,
@@ -94,6 +96,8 @@ StageName = Literal[
     "score",
 ]
 MatchMethod = Literal["nafdac_number", "similar_number", "name"]
+
+log = structlog.stdlib.get_logger(__name__)
 
 _REGISTRATION_RISK = {
     RegistrationStatus.ACTIVE: 0.0,
@@ -135,6 +139,10 @@ class PipelineConfig:
     # Score a cloned barcode (the GTIN belongs to another registered product); weight awaits
     # owner review. Recorded in the register check either way.
     barcode_check_scoring: bool = False
+    # Crop the pack before embedding the scan photo (as the references are).
+    pack_crop: bool = True
+    # Let the visual check change the score; off, it is computed and recorded only.
+    visual_check_scoring: bool = False
     # Stages that would start later than this are skipped, so every scan finishes.
     deadline_seconds: float = 20.0
 
@@ -187,6 +195,8 @@ class PipelineResult:
     signals: dict[SignalName, Signal] = field(default_factory=dict)
     stages: list[StageResult] = field(default_factory=list)
     register_check: RegisterCheck | None = None
+    # The visual check's similarity and cropping, recorded whether or not it was scored.
+    visual_check: dict[str, object] | None = None
 
     @property
     def llm_used(self) -> bool:
@@ -206,6 +216,7 @@ class PipelineResult:
                 for name, signal in self.signals.items()
             },
             "register_check": self.register_check.as_json() if self.register_check else None,
+            "visual_check": self.visual_check,
             "match": (
                 {
                     "method": self.match.method,
@@ -302,6 +313,7 @@ class VerificationPipeline:
         if self._config.barcode_check_scoring:
             signals.update(dict.fromkeys(BARCODE_WEIGHTS, UNAVAILABLE))
         register: RegisterCheck | None = None
+        visual_check: dict[str, object] | None = None
         batch: BatchFacts | None = None
         pack_expired = self._expired(extraction.expiry_date, None, scan.received_at)
         if match is not None and self._config.read_register_fields:
@@ -329,7 +341,11 @@ class VerificationPipeline:
                 signals.update(_alert_signals(alerts))
             visual = run.stage("visual", lambda: self._visual(scan, match.product))
             if visual is not None:
-                signals[SignalName.VISUAL_MISMATCH] = visual
+                visual_signal, visual_check = visual
+                counted = self._config.visual_check_scoring and visual_signal.available
+                visual_check = {**visual_check, "counted": counted}
+                if self._config.visual_check_scoring:
+                    signals[SignalName.VISUAL_MISMATCH] = visual_signal
             gtin = extraction.gtin.value if extraction.gtin else None
             owner = run.stage("barcode_owner", lambda: self._gtin_owner(gtin)) if gtin else None
             register = check_register(match.product, extraction, batch, owner)
@@ -359,6 +375,7 @@ class VerificationPipeline:
             signals=signals,
             stages=run.stages,
             register_check=register,
+            visual_check=visual_check,
         )
 
     # ------------------------------------------------------------------ quality
@@ -591,20 +608,33 @@ class VerificationPipeline:
         return batch is not None and batch.expires_on < today
 
     # ------------------------------------------------------------------ visual
-    def _visual(self, scan: ScanInput, product: ProductFacts) -> Signal:
+    def _visual(self, scan: ScanInput, product: ProductFacts) -> tuple[Signal, dict[str, object]]:
+        """The visual signal and what to record about it (similarity, cropping, model)."""
         if self._embedder is None:
-            return UNAVAILABLE
-        embedding = self._embedder.embed_image(scan.image)
+            return UNAVAILABLE, {"similarity": None, "reason": "no_image_model"}
+        crop = self._config.pack_crop
+        embedding, cropped = visual_embedding(self._embedder, scan.image, crop=crop)
+        version = visual_model_version(self._embedder, crop=crop)
+        record: dict[str, object] = {"model_version": version}
+        if cropped is not None:
+            record.update(cropped.as_json())
+            if not cropped.detected:
+                log.info(
+                    "visual.no_pack_detected", scan_id=str(scan.scan_id), reason=cropped.reason
+                )
         similarity = self._catalog.reference_similarity(
-            product.id, embedding, model_version=self._embedder.model_version
+            product.id, embedding, model_version=version
         )
         if similarity is None:
-            # No approved reference images (or none re-embedded yet after a model change):
-            # lowers confidence only.
-            return UNAVAILABLE
+            # No approved reference images (or none re-embedded yet after a model or cropping
+            # change): lowers confidence only.
+            return UNAVAILABLE, {**record, "similarity": None, "reason": "no_reference_images"}
         high, low = self._config.visual_match, self._config.visual_mismatch
         value = min(1.0, max(0.0, (high - similarity) / (high - low)))
-        return Signal(round(value, 4), {"similarity": round(similarity, 4)})
+        record["similarity"] = round(similarity, 4)
+        return Signal(round(value, 4), {k: v for k, v in record.items() if k != "model_version"}), (
+            record
+        )
 
     # ------------------------------------------------------------------ confidence
     @staticmethod

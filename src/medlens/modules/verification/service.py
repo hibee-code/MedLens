@@ -59,6 +59,8 @@ def pipeline_config(settings: Settings) -> PipelineConfig:
         read_register_fields=verification.read_register_fields,
         register_check_scoring=verification.register_check_scoring,
         barcode_check_scoring=verification.barcode_check_scoring,
+        pack_crop=verification.pack_crop,
+        visual_check_scoring=verification.visual_check_scoring,
         deadline_seconds=verification.pipeline_timeout_seconds,
     )
 
@@ -71,6 +73,7 @@ def scorer_for(settings: Settings) -> WeightedRuleScorer:
         min_field_confidence=verification.min_field_confidence,
         register_check=verification.register_check_scoring,
         barcode_check=verification.barcode_check_scoring,
+        visual_check=verification.visual_check_scoring,
     )
 
 

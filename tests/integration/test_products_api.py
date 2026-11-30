@@ -299,3 +299,87 @@ async def test_only_the_manufacturer_uploads_references(api: Api) -> None:
 
     assert response.status_code == 403
     assert api.storage.objects == {}
+
+
+# ------------------------------------------------------------------------- second-person approval
+async def upload_as(api: Api, user: User, product: Product) -> str:
+    uploaded = await api.client.post(
+        f"/api/v1/products/{product.nafdac_number}/reference-images",
+        files={"image": ("front.jpg", photo(), "image/jpeg")},
+        data={"side": "front"},
+        headers=mfa(api, user),
+    )
+    assert uploaded.status_code == 201, uploaded.text
+    image_id: str = uploaded.json()["id"]
+    return image_id
+
+
+async def review_as(api: Api, user: User, image_id: str, decision: str) -> Any:
+    return await api.client.post(
+        f"/api/v1/reference-images/{image_id}/review",
+        json={"decision": decision},
+        headers=mfa(api, user),
+    )
+
+
+async def test_the_uploader_cannot_approve_their_own_reference_image(api: Api) -> None:
+    """A platform admin may both upload and review; the same person may not do both for one
+    image (decision log, "Second-person approval of reference images")."""
+    uploader = await api.create_user(global_role=RoleName.PLATFORM_ADMIN)
+    second = await api.create_user(global_role=RoleName.PLATFORM_ADMIN)
+    product = await api.create_product()
+    image_id = await upload_as(api, uploader, product)
+
+    own = await review_as(api, uploader, image_id, "approve")
+    still_pending = await api.reload(ReferenceImage, image_id)
+    pending_status = still_pending.status.value
+    approved = await review_as(api, second, image_id, "approve")
+    stored = await api.reload(ReferenceImage, image_id)
+
+    assert own.status_code == 403
+    assert "another reviewer" in own.json()["detail"]
+    assert pending_status == "pending"
+    assert approved.status_code == 200, approved.text
+    assert (stored.status.value, stored.uploaded_by, stored.verified_by) == (
+        "approved",
+        uploader.id,
+        second.id,
+    )
+    assert stored.reviewed_at is not None
+    assert stored.created_at <= stored.reviewed_at
+    actions = await api.audit_actions(uploader.id)
+    assert "reference_image.self_approval_refused" in actions
+
+
+async def test_the_uploader_may_reject_their_own_reference_image(api: Api) -> None:
+    uploader = await api.create_user(global_role=RoleName.PLATFORM_ADMIN)
+    product = await api.create_product()
+    image_id = await upload_as(api, uploader, product)
+
+    rejected = await review_as(api, uploader, image_id, "reject")
+
+    assert rejected.status_code == 200, rejected.text
+    assert rejected.json()["status"] == "rejected"
+
+
+async def test_self_approval_only_with_the_local_flag(api: Api) -> None:
+    from medlens.resources import get_app_settings
+
+    settings = api.app.state.settings
+    flagged = settings.model_copy(
+        update={
+            "verification": settings.verification.model_copy(
+                update={"reference_image_self_approval": True}
+            )
+        }
+    )
+    api.app.dependency_overrides[get_app_settings] = lambda: flagged
+    uploader = await api.create_user(global_role=RoleName.PLATFORM_ADMIN)
+    product = await api.create_product()
+    image_id = await upload_as(api, uploader, product)
+
+    approved = await review_as(api, uploader, image_id, "approve")
+
+    assert approved.status_code == 200, approved.text
+    assert approved.json()["status"] == "approved"
+    assert "reference_image.approved" in await api.audit_actions(uploader.id)

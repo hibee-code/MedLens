@@ -182,7 +182,7 @@ class InvitationCreate(InputModel):
 
 
 class PlatformInvitationCreate(InputModel):
-    model_config = ConfigDict(json_schema_extra={"examples": [{"email": "ops@medlens.co"}]})
+    model_config = ConfigDict(json_schema_extra={"examples": [{"email": "ops@example.ng"}]})
 
     email: EmailAddress
 

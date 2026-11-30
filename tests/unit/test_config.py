@@ -15,7 +15,7 @@ from tests.support import secret_groups, settings_groups
 
 PRODUCTION_FIELD_KEY = generate_key()
 
-# Production-grade values for every required secret, plus a real SMS provider.
+# Production-grade values for every required secret, plus a real e-mail provider.
 PRODUCTION_SECRETS = {
     "database": {"password": secrets.token_urlsafe(32)},
     "s3": {"secret_access_key": secrets.token_urlsafe(32)},
@@ -25,7 +25,6 @@ PRODUCTION_SECRETS = {
         "hmac_pepper": secrets.token_urlsafe(32),
     },
     "auth": {"jwt_keys": {"prod-jwt-1": generate_key()}, "jwt_active_key_id": "prod-jwt-1"},
-    "sms": {"provider": "termii", "termii_api_key": secrets.token_hex(8)},  # provider-issued
     "email": {"provider": "smtp", "smtp_host": "smtp.example.com"},
 }
 
@@ -267,3 +266,25 @@ def test_smtp_needs_a_host_and_a_sender_address(settings_factory) -> None:
         settings_factory(email={"provider": "smtp"})
     with pytest.raises(ValidationError, match="from_address must be an e-mail address"):
         settings_factory(email={"from_address": "medlens"})
+
+
+@pytest.mark.parametrize("environment", ["staging", "production"])
+def test_reference_self_approval_is_refused_outside_local_and_test(
+    settings_factory, environment: str
+) -> None:
+    with pytest.raises(ValidationError, match="REFERENCE_IMAGE_SELF_APPROVAL"):
+        settings_factory(
+            app={"environment": environment},
+            verification={"reference_image_self_approval": True},
+            **PRODUCTION_SECRETS,
+        )
+
+
+def test_reference_self_approval_is_off_by_default_and_allowed_locally(settings_factory) -> None:
+    default = settings_factory(app={"environment": "production"}, **PRODUCTION_SECRETS)
+    local = settings_factory(
+        app={"environment": "local"}, verification={"reference_image_self_approval": True}
+    )
+
+    assert default.verification.reference_image_self_approval is False
+    assert local.verification.reference_image_self_approval is True

@@ -19,6 +19,15 @@ measures retrieval and abstention only.
 Prints accuracy per expected verdict, the share of scans that needed the LLM, mean latency,
 citation correctness, abstain accuracy and the total model cost. Exit status 1 if scan accuracy
 is below --min-accuracy.
+
+Visual check (``--visual DIR``, ``make visual-calibration DIR=...``, in the worker image for its
+image model): instead of the evals above, scores the owner's labelled photos in DIR/genuine,
+DIR/fake and DIR/proxy (optionally DIR/reference, or one such folder per product) as the visual
+check does, cropping as MEDLENS_VERIFICATION__PACK_CROP says, and writes a report
+(DIR/visual-calibration-report.md and .json, or --visual-report): score distributions per class,
+false accepts and false rejects at the production thresholds (0.85 / 0.60), a threshold sweep
+and recommended thresholds favouring false rejects. It changes no setting. Exit status 2, with
+the reason, when the folder is missing, a class is empty or no image model is installed.
 """
 
 import argparse
@@ -390,7 +399,52 @@ async def evaluate_assistant(
     return report, sum((call.cost_usd for call in ledger.calls), Decimal(0))
 
 
-def main() -> int:
+def load_image_embedder() -> Any:
+    """The production image model (the worker image's ONNX export)."""
+    from medlens.adapters import onnx_models as onnx
+    from medlens.core.config import EmbeddingSettings
+    from medlens.modules.verification.visual_calibration import CalibrationError
+
+    settings = EmbeddingSettings()
+    folder = Path(settings.onnx_dir) / "image"
+    if not onnx.available(folder):
+        raise CalibrationError(
+            f"no image model in {folder}: run the calibration in the worker image "
+            "(make visual-calibration DIR=...)"
+        )
+    return onnx.OnnxImageEmbedder(folder, settings.image_dimension)
+
+
+def evaluate_visual(
+    folder: Path, report: Path | None, *, crop: bool, embedder: Any = None
+) -> dict[str, Any]:
+    """Score the labelled photos in ``folder`` and write the calibration report."""
+    from medlens.modules.verification import visual_calibration as calibration
+    from medlens.modules.verification.pack_crop import visual_embedding
+
+    products = calibration.discover(folder)  # fails first: no model load for a bad folder
+    model = embedder or load_image_embedder()
+
+    def embed(data: bytes) -> tuple[list[float], bool]:
+        vector, cropped = visual_embedding(model, data, crop=crop)
+        return vector, cropped.detected if cropped is not None else True
+
+    samples = calibration.score(products, embed)
+    summary = calibration.summarize(samples)
+    target = report or folder / "visual-calibration-report.md"
+    target.write_text(calibration.render(summary, samples), encoding="utf-8")
+    target.with_suffix(".json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    return {
+        "report": str(target),
+        "model_version": model.model_version,
+        "pack_crop": crop,
+        **{key: summary[key] for key in ("samples", "pack_not_detected", "current_thresholds")},
+        "recommended": summary["recommended"],
+        "warnings": summary["warnings"],
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--min-accuracy", type=float, default=0.9)
     parser.add_argument("--skip-assistant", action="store_true")
@@ -413,7 +467,32 @@ def main() -> int:
         default=None,
         help="CSV: question, expected_document, answerable (default seed/eval_questions.csv)",
     )
-    args = parser.parse_args()
+    parser.add_argument(
+        "--visual",
+        type=Path,
+        default=None,
+        help="calibrate the visual check on DIR (genuine/, fake/, proxy/) instead of the evals",
+    )
+    parser.add_argument(
+        "--visual-report",
+        type=Path,
+        default=None,
+        help="report file (default DIR/visual-calibration-report.md, with a .json beside it)",
+    )
+    args = parser.parse_args(argv)
+    if args.visual is not None:
+        from medlens.modules.verification.visual_calibration import CalibrationError
+
+        try:
+            result = evaluate_visual(
+                args.visual, args.visual_report, crop=VerificationSettings().pack_crop
+            )
+        except CalibrationError as exc:
+            sys.stderr.write(f"visual calibration: {exc}\n")
+            return 2
+        json.dump(result, sys.stdout, indent=2)
+        sys.stdout.write("\n")
+        return 0
     live = bool(os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY"))
     verification = VerificationSettings()
     if not args.skip_scans:

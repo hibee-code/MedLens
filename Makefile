@@ -11,7 +11,7 @@ INFRA := postgres pgbouncer redis minio
 
 .PHONY: help dev-secrets env install install-ml dev test test-unit test-integration lint format typecheck check \
 	openapi migrate seed embeddings greenbook-import-snapshot up infra down logs eval demo test-packs \
-	audit ci dashboard onnx test-models retrieval-eval ocr-benchmark load-test greenbook-add-rows demo-reset eval-image bootstrap-admin
+	audit ci dashboard onnx test-models retrieval-eval ocr-benchmark load-test greenbook-add-rows demo-reset eval-image bootstrap-admin visual-calibration
 
 help: ## Show this help
 	@grep -hE '^[a-zA-Z_.-]+:.*## ' $(MAKEFILE_LIST) | \
@@ -111,6 +111,12 @@ eval-image: ## The scan eval inside the worker image (its Tesseract, as in produ
 	docker run --rm -e PROMETHEUS_MULTIPROC_DIR=/tmp -v "$(CURDIR)/scripts:/app/scripts:ro" \
 	  -v "$(CURDIR)/seed:/app/seed:ro" --entrypoint python $(WORKER_IMAGE) \
 	  /app/scripts/eval.py --skip-assistant --min-accuracy 0.9
+
+visual-calibration: ## Calibrate the visual check on your labelled photos (worker image): DIR=folder with genuine/ fake/ proxy/
+	@test -n "$(DIR)" || { echo "usage: make visual-calibration DIR=path/to/photos (genuine/, fake/, proxy/)"; exit 2; }
+	docker run --rm --user "$$(id -u):$$(id -g)" -e PROMETHEUS_MULTIPROC_DIR=/tmp \
+	  -v "$(CURDIR)/scripts:/app/scripts:ro" -v "$(abspath $(DIR)):/data" \
+	  --entrypoint python $(WORKER_IMAGE) /app/scripts/eval.py --visual /data
 
 QUESTIONS ?= seed/eval_questions.csv
 retrieval-eval: .env ## Recall/MRR per reranker and the evidence bar's calibration (QUESTIONS=file.csv)

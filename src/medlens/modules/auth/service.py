@@ -1,5 +1,6 @@
-"""Authentication flows: phone OTP, e-mail + password (with e-mail verification and password
-reset by a code sent by e-mail), MFA (TOTP), session refresh and logout.
+"""Authentication flows: consumer sign-in by an e-mailed code, e-mail + password (with e-mail
+verification and password reset by a code sent by e-mail), MFA (TOTP), session refresh and
+logout. MedLens sends no SMS (decision log, "E-mail only: SMS removed").
 
 Every flow runs in its own unit of work. Failed attempts are audited and committed *before*
 the error is raised, so a rejected login still leaves its trace; the same goes for revoking a
@@ -21,7 +22,7 @@ from redis.exceptions import RedisError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from medlens.core.config import AuthSettings
-from medlens.core.crypto import ip_hash, phone_lookup_hash
+from medlens.core.crypto import ip_hash
 from medlens.core.errors import (
     Conflict,
     DependencyUnavailable,
@@ -57,13 +58,11 @@ from medlens.modules.auth.stores import (
     LoginLockout,
     MfaGuard,
     OtpResult,
-    OtpStore,
     SessionRevocations,
 )
 from medlens.modules.organizations.models import OrganizationStatus
 from medlens.modules.users.models import User, UserStatus
 from medlens.ports.email import EmailDeliveryError, EmailPort, EmailUnavailableError
-from medlens.ports.sms import SmsDeliveryError, SMSPort, SmsUnavailableError
 from medlens.queue import outbox
 
 log = structlog.stdlib.get_logger(__name__)
@@ -71,7 +70,6 @@ log = structlog.stdlib.get_logger(__name__)
 INVALID_CODE = "The code is invalid or has expired."
 INVALID_CREDENTIALS = "Invalid e-mail address or password."
 INVALID_REFRESH = "The refresh token is invalid, expired or already used. Sign in again."
-OTP_MESSAGE = "Your MedLens code is {code}. It expires in {minutes} minutes. Never share it."
 EMAIL_NOT_VERIFIED = "Verify your e-mail address first: enter the code we sent to it."
 STAFF_SIGN_IN = (
     "Staff accounts sign in with their e-mail address, password and authenticator app, "
@@ -162,99 +160,20 @@ class AuthService:
         *,
         sessions: async_sessionmaker[AsyncSession],
         keyring: JwtKeyRing,
-        sms: SMSPort,
         redis: Redis,
         settings: AuthSettings,
-        email: EmailPort | None = None,
+        email: EmailPort,
     ) -> None:
         self._sessions = sessions
         self._keyring = keyring
-        self._sms = sms
         self._email = email
         self._settings = settings
-        self._otp = OtpStore(redis, settings)
         self._email_codes = EmailCodeStore(redis, settings)
         self._lockout = LoginLockout(redis, settings)
         self._mfa = MfaGuard(redis, challenge_ttl_seconds=settings.mfa_token_ttl_seconds)
         self.revocations = SessionRevocations(
             redis, access_ttl_seconds=settings.access_token_ttl_seconds
         )
-
-    # ------------------------------------------------------------------ phone OTP
-    async def request_otp(self, phone: str, meta: RequestMeta) -> int:
-        """Sends a code whether or not an account exists (a new one is created on verify), so
-        the response never reveals which numbers are registered. Staff accounts sign in with a
-        password and MFA: their numbers get no code (and the same answer)."""
-        async with UnitOfWork(self._sessions) as uow:
-            repo = AuthRepository(uow.session)
-            existing = await repo.user_by_phone_hash(phone_lookup_hash(phone))
-            staff = existing is not None and await repo.is_staff(existing)
-        if staff:
-            log.info("auth.otp_skipped_staff")
-            return self._settings.otp_ttl_seconds
-        try:
-            code = await self._otp.issue(phone)
-        except RedisError:
-            raise _redis_unavailable() from None
-        minutes = self._settings.otp_ttl_seconds // 60
-        try:
-            await self._sms.send(phone, OTP_MESSAGE.format(code=code, minutes=minutes))
-        except SmsUnavailableError:
-            raise DependencyUnavailable(
-                "We could not send the code right now. Try again shortly.",
-                dependency="sms",
-                retry_after_seconds=30,
-            ) from None
-        except SmsDeliveryError:
-            log.warning("auth.otp_not_delivered")  # same response: no oracle on numbers
-        async with UnitOfWork(self._sessions) as uow:
-            await AuditService(uow.session).record(
-                "auth.otp_requested", meta=meta, details={"phone_hash": phone_lookup_hash(phone)}
-            )
-            await uow.commit()
-        return self._settings.otp_ttl_seconds
-
-    async def verify_otp(self, phone: str, code: str, meta: RequestMeta) -> SessionTokens:
-        try:
-            result = await self._otp.check(phone, code)
-        except RedisError:
-            raise _redis_unavailable() from None
-        async with UnitOfWork(self._sessions) as uow:
-            repo, audit = AuthRepository(uow.session), AuditService(uow.session)
-            if result is not OtpResult.OK:
-                await audit.record(
-                    "auth.login_failed",
-                    meta=meta,
-                    details={"method": "otp", "reason": result.value},
-                )
-                await uow.commit()
-                raise Unauthorized(INVALID_CODE)
-            user = await repo.user_by_phone_hash(phone_lookup_hash(phone))
-            created = user is None
-            if user is not None and await repo.is_staff(user):
-                await audit.record(
-                    "auth.login_failed",
-                    actor_user_id=user.id,
-                    meta=meta,
-                    details={"method": "otp", "reason": "staff_account"},
-                )
-                await uow.commit()
-                raise Forbidden(STAFF_SIGN_IN)
-            if user is None:
-                user = User()
-                user.set_phone(phone)
-                uow.session.add(user)
-                await uow.session.flush()
-            await self._require_active(uow, user, meta)
-            tokens = await self._start_session(uow.session, user, ("otp",), meta)
-            await audit.record(
-                "auth.login_succeeded",
-                actor_user_id=user.id,
-                meta=meta,
-                details={"method": "otp", "new_account": created},
-            )
-            await uow.commit()
-        return tokens
 
     # ------------------------------------------------------------------ e-mail + password
     async def login(
@@ -326,10 +245,6 @@ class AuthService:
         """Issue a code for ``purpose`` and e-mail it to ``email``; returns how long it is valid.
         ``key`` scopes the code (default: the address). A refused address gets the same answer
         as any other (no oracle on addresses)."""
-        if self._email is None:
-            raise DependencyUnavailable(
-                "E-mail is not configured.", dependency="email", retry_after_seconds=60
-            )
         try:
             code = await self._email_codes.issue(purpose, key or email)
         except RedisError:
@@ -367,8 +282,8 @@ class AuthService:
             )
 
     async def request_email_otp(self, email: str, meta: RequestMeta) -> int:
-        """Consumers who prefer e-mail to SMS: a sign-in code by e-mail; the account is created
-        on first sign-in, as with phone codes. The same answer for every address; staff
+        """Consumers sign up and in with a code by e-mail; the account is created on first
+        sign-in. The same answer for every address; staff
         accounts get no code (they sign in with a password and MFA)."""
         async with UnitOfWork(self._sessions) as uow:
             repo = AuthRepository(uow.session)
@@ -909,7 +824,7 @@ class AuthService:
             if user is None:
                 raise Unauthorized("Sign in again.")
             if user.password_hash is None:
-                raise Conflict("This account signs in with a phone code and has no password.")
+                raise Conflict("This account signs in with an e-mailed code and has no password.")
             if not verify_password(current_password, user.password_hash)[0]:
                 await audit.record("auth.password_change_failed", actor_user_id=user.id, meta=meta)
                 await uow.commit()

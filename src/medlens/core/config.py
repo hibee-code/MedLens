@@ -219,10 +219,10 @@ class AuthSettings(_Group):
     refresh_token_ttl_days: int = Field(default=30, ge=1, le=90)
     mfa_token_ttl_seconds: int = Field(default=300, ge=60, le=900)
     mfa_issuer: str = "MedLens"
-    otp_ttl_seconds: int = Field(default=300, ge=60, le=900)
+    # Wrong attempts allowed per one-time code (every code is e-mailed: sign-in, address
+    # verification, password reset, adding an address).
     otp_max_attempts: int = Field(default=5, ge=1, le=10)
-    # E-mail codes (sign-up verification, password reset, adding an address): valid this long,
-    # with the same attempt limit as SMS codes.
+    # How long an e-mailed code stays valid.
     email_code_ttl_seconds: int = Field(default=900, ge=60, le=3600)
     # Progressive lockout: after login_max_failures failed logins within the window (per
     # account and per IP), lock for login_lockout_base_seconds, doubling each time up to the max.
@@ -243,35 +243,11 @@ class AuthSettings(_Group):
         return self
 
 
-class SmsSettings(_Group):
-    # console logs messages instead of sending them (local and test only).
-    provider: Literal["console", "termii", "africastalking"] = "console"
-    sender_id: str = "MedLens"
-    timeout_seconds: float = Field(default=10.0, gt=0, le=60)
-    termii_api_key: SecretStr | None = None
-    termii_base_url: str = "https://api.ng.termii.com"
-    africastalking_username: str | None = None
-    africastalking_api_key: SecretStr | None = None
-    africastalking_base_url: str = "https://api.africastalking.com"
-
-    @model_validator(mode="after")
-    def _provider_credentials(self) -> Self:
-        if self.provider == "termii" and self.termii_api_key is None:
-            raise ValueError("termii_api_key is required when provider is termii")
-        if self.provider == "africastalking" and not (
-            self.africastalking_username and self.africastalking_api_key
-        ):
-            raise ValueError(
-                "africastalking_username and africastalking_api_key are required when provider "
-                "is africastalking"
-            )
-        return self
-
-
 class EmailSettings(_Group):
-    """Outbound e-mail: staff sign-up codes, password resets and invitations (decision log,
-    "E-mail channel for staff"). console logs messages instead of sending them (local and test
-    only); smtp sends through any provider's SMTP server."""
+    """Outbound e-mail, the only channel MedLens sends on: sign-in and verification codes,
+    password resets and invitations (decision log, "E-mail only: SMS removed"). console logs
+    messages instead of sending them (local and test only); smtp sends through any provider's
+    SMTP server. The sender address is configuration (from_address), never a domain in code."""
 
     provider: Literal["console", "smtp"] = "console"
     from_address: str = "no-reply@medlens.local"
@@ -495,6 +471,9 @@ class VerificationSettings(_Group):
     # priority (opens a case).
     suspicious_threshold: float = Field(default=0.3, gt=0, lt=1)
     high_priority_threshold: float = Field(default=0.6, gt=0, le=1)
+    # A reference image's uploader may also approve it (local and test only: staging and
+    # production refuse to start with it on). Off: a second person must approve every image.
+    reference_image_self_approval: bool = False
     # Fields read with less confidence are re-read by the next stage (OCR, then the LLM).
     min_field_confidence: float = Field(default=0.6, ge=0, le=1)
     # Quality gate (worker): shorter side in pixels, Laplacian variance, mean grey level 0-255.
@@ -529,6 +508,14 @@ class VerificationSettings(_Group):
     # registered product than its NAFDAC number (read with confidence >= 0.85). Owner-approved
     # 2026-11-13; recorded either way.
     barcode_check_scoring: bool = True
+    # The visual check: crop the pack out of scan photos and reference images before embedding
+    # them (verification/pack_crop.py); off compares full photos. Cropped and full-photo vectors
+    # are never compared: turning it on or off re-embeds the references (hourly backfill).
+    pack_crop: bool = True
+    # Score the visual check (visual_mismatch, weight 0.35). Off until the owner approves
+    # thresholds calibrated on real photos (scripts/eval.py --visual): the similarity is still
+    # computed and recorded with each scan (signals.visual_check), but cannot change a verdict.
+    visual_check_scoring: bool = False
     # real: OpenCV quality gate, zxing barcodes, Tesseract when installed (the `vision` group);
     # fake: no readers (tests).
     readers: Literal["real", "fake"] = "real"
@@ -600,7 +587,6 @@ class Settings(BaseSettings):
     redis: RedisSettings = Field(default_factory=RedisSettings)
     s3: S3Settings
     auth: AuthSettings
-    sms: SmsSettings = Field(default_factory=SmsSettings)
     email: EmailSettings = Field(default_factory=EmailSettings)
     llm: LLMSettings = Field(default_factory=LLMSettings)
     observability: ObservabilitySettings = Field(default_factory=ObservabilitySettings)
@@ -622,11 +608,6 @@ class Settings(BaseSettings):
                 problems.append(
                     f"{env_var('app', 'cors_origins')} must list explicit origins, not '*'"
                 )
-            if self.sms.provider == "console":
-                problems.append(
-                    f"{env_var('sms', 'provider')} must be a real SMS provider: the console "
-                    "provider writes one-time codes to the logs"
-                )
             if self.email.provider == "console":
                 problems.append(
                     f"{env_var('email', 'provider')} must be smtp: the console provider writes "
@@ -636,6 +617,11 @@ class Settings(BaseSettings):
                 problems.append(f"{env_var('email', 'smtp_security')} must not be none")
         if environment in {Environment.STAGING, Environment.PRODUCTION}:
             problems.extend(self._weak_secrets())
+            if self.verification.reference_image_self_approval:
+                problems.append(
+                    f"{env_var('verification', 'reference_image_self_approval')} must be false "
+                    "outside local and test: a second person approves every reference image"
+                )
         if problems:
             listed = "\n".join(f"    - {problem}" for problem in problems)
             raise ValueError(f"unsafe settings for environment '{environment}':\n{listed}")

@@ -14,7 +14,7 @@ from medlens.modules.organizations.models import Invitation, Membership
 from medlens.modules.organizations.onboarding import InvitationService
 from medlens.modules.rbac.models import RoleName
 from medlens.modules.users.models import User, UserStatus
-from tests.integration.api_support import Api, new_email, new_phone
+from tests.integration.api_support import Api, new_email
 
 pytestmark = pytest.mark.integration
 NEW_PASSWORD = "Tafawa-Balewa-Square-1960"  # pragma: allowlist secret
@@ -126,9 +126,9 @@ async def test_invitation_emails_carry_a_link_when_the_frontend_is_known(api: Ap
 
 # ------------------------------------------------------------------------- existing accounts
 async def test_a_consumer_who_becomes_staff_sets_a_password_and_is_signed_out(api: Api) -> None:
-    phone, email = new_phone(), new_email("shopper")
-    consumer = await api.create_user(email=email, phone=phone, password=None)
-    session = await api.otp_login(phone)  # a real, passwordless consumer session
+    email = new_email("shopper")
+    consumer = await api.create_user(email=email, password=None)
+    session = await api.code_login(email)  # a real, passwordless consumer session
     headers = api.bearer(session["access_token"])
     token, _ = await invite(api, email)
 
@@ -143,7 +143,8 @@ async def test_a_consumer_who_becomes_staff_sets_a_password_and_is_signed_out(ap
     refreshed = await api.client.post(
         "/api/v1/auth/refresh", json={"refresh_token": session["refresh_token"]}
     )
-    code_sign_in = await api.client.post("/api/v1/auth/otp/request", json={"phone": phone})
+    codes_before = len(api.emails_to(email))
+    code_sign_in = await api.client.post("/api/v1/auth/email-otp/request", json={"email": email})
     password_sign_in = await api.password_login(email, NEW_PASSWORD)
 
     assert without_password.status_code == 422, without_password.text
@@ -151,6 +152,7 @@ async def test_a_consumer_who_becomes_staff_sets_a_password_and_is_signed_out(ap
     assert accepted.json()["signed_out"] is True
     assert refreshed.status_code == 401  # the passwordless session ended
     assert code_sign_in.status_code == 202  # same answer, but staff get no code
+    assert len(api.emails_to(email)) == codes_before
     assert password_sign_in.json()["status"] == "mfa_enrolment_required"
     user = stored_user(api, email)
     assert user is not None

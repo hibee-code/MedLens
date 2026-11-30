@@ -12,7 +12,7 @@ from pydantic import (
     model_validator,
 )
 
-from medlens.core.schemas import EmailAddress, InputModel, NonEmptyStr, PhoneNumberNG, ReadModel
+from medlens.core.schemas import EmailAddress, InputModel, NonEmptyStr, ReadModel
 from medlens.modules.rbac.permissions import Permission
 
 OtpCode = Annotated[str, StringConstraints(pattern=r"^\d{6}$")]
@@ -23,37 +23,6 @@ Password = Annotated[SecretStr, Field(min_length=1, max_length=256)]
 
 _EXAMPLE_ACCESS = "<access token (JWT)>"
 _EXAMPLE_ORG = "0190a8d4-6f5e-7c3a-9b1e-2f4d6a8c0e12"
-
-
-class OtpRequest(InputModel):
-    model_config = ConfigDict(json_schema_extra={"examples": [{"phone": "0803 123 4567"}]})
-
-    phone: PhoneNumberNG
-
-
-class OtpRequested(ReadModel):
-    model_config = ConfigDict(
-        json_schema_extra={
-            "examples": [
-                {
-                    "detail": "If the number can receive SMS, a code is on its way.",
-                    "expires_in": 300,
-                }
-            ]
-        }
-    )
-
-    detail: str
-    expires_in: int = Field(description="Seconds the code stays valid.")
-
-
-class OtpVerify(InputModel):
-    model_config = ConfigDict(
-        json_schema_extra={"examples": [{"phone": "+2348031234567", "code": "482913"}]}
-    )
-
-    phone: PhoneNumberNG
-    code: OtpCode
 
 
 class LoginRequest(InputModel):

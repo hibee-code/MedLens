@@ -80,10 +80,12 @@ async def test_sign_in_attempts_are_limited(limited: Api) -> None:
         ).status_code
         for _ in range(3)
     ]
-    otp = await limited.client.post("/api/v1/auth/otp/request", json={"phone": "+2348031112222"})
+    code = await limited.client.post(
+        "/api/v1/auth/email-otp/request", json={"email": f"{uuid4().hex}@example.org"}
+    )
 
     assert statuses == [401, 401, 429]
-    assert otp.status_code == 429  # one sign-in bucket per address
+    assert code.status_code == 429  # one sign-in bucket per address
 
 
 async def test_assistant_questions_are_limited(limited: Api) -> None:

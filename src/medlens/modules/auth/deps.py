@@ -49,7 +49,6 @@ def get_auth_service(
     return AuthService(
         sessions=resources.session_factory,
         keyring=resources.keyring,
-        sms=resources.sms,
         redis=resources.redis,
         settings=settings.auth,
         email=resources.email,

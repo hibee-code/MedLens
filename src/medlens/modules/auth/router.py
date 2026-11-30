@@ -30,9 +30,6 @@ from medlens.modules.auth.schemas import (
     MfaEnabledResponse,
     MfaEnrolment,
     MfaVerifyRequest,
-    OtpRequest,
-    OtpRequested,
-    OtpVerify,
     PasswordReset,
     RecoveryCodes,
     RecoveryCodesLeft,
@@ -61,41 +58,6 @@ def _token_response(tokens: SessionTokens) -> TokenResponse:
         refresh_expires_in=tokens.refresh_expires_in,
         organization_id=tokens.organization_id,
     )
-
-
-# ------------------------------------------------------------------ phone OTP
-@router.post(
-    "/otp/request",
-    response_model=OtpRequested,
-    status_code=status.HTTP_202_ACCEPTED,
-    summary="Send a sign-in code by SMS",
-    description=(
-        "Sends a 6-digit code to a Nigerian mobile number (valid 5 minutes). The response is "
-        "identical whether or not an account exists: the account is created on first sign-in."
-    ),
-    responses=problem_responses(422, 429, 503),
-    dependencies=[Depends(limit_logins)],
-)
-async def request_otp(body: OtpRequest, auth: AuthServiceDep, meta: RequestMetaDep) -> OtpRequested:
-    expires_in = await auth.request_otp(body.phone, meta)
-    return OtpRequested(
-        detail="If the number can receive SMS, a code is on its way.", expires_in=expires_in
-    )
-
-
-@router.post(
-    "/otp/verify",
-    response_model=TokenResponse,
-    summary="Sign in with an SMS code",
-    description=(
-        "Exchanges the code for a session. Five wrong attempts invalidate the code; request a "
-        "new one. Creates the account on first sign-in."
-    ),
-    responses=problem_responses(401, 403, 422, 429, 503),
-    dependencies=[Depends(limit_logins)],
-)
-async def verify_otp(body: OtpVerify, auth: AuthServiceDep, meta: RequestMetaDep) -> TokenResponse:
-    return _token_response(await auth.verify_otp(body.phone, body.code, meta))
 
 
 # ------------------------------------------------------------------ e-mail + password
@@ -159,9 +121,10 @@ EMAIL_SENT = "If the address can receive e-mail, a code is on its way."
     status_code=status.HTTP_202_ACCEPTED,
     summary="Send a sign-in code by e-mail",
     description=(
-        "For consumers who prefer e-mail to SMS: a 6-digit code (valid 15 minutes). The answer "
+        "How consumers sign up and in: a 6-digit code by e-mail (valid 15 minutes). The answer "
         "is the same for every address, and the account is created on first sign-in. Staff "
-        "accounts get no code: they sign in with e-mail, password and an authenticator app."
+        "accounts get no code: they sign in with e-mail, password and an authenticator app. "
+        "MedLens sends no SMS."
     ),
     responses=problem_responses(422, 429, 503),
     dependencies=[Depends(limit_logins)],

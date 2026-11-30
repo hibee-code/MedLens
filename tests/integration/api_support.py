@@ -32,7 +32,6 @@ from medlens.adapters.fakes import (
     InMemoryStorage,
     SyncView,
 )
-from medlens.adapters.sms import ConsoleSMS
 from medlens.ai.gateway.gateway import AsyncLLMGateway
 from medlens.ai.gateway.ledger import AsyncLedger
 from medlens.core.config import KnowledgeSettings, LLMSettings, Settings, VerificationSettings
@@ -134,17 +133,6 @@ class Api:
         resources: Resources = self.app.state.resources
         return resources
 
-    # ------------------------------------------------------------------ SMS
-    def last_code(self, phone: str) -> str:
-        sms = self.resources.sms
-        assert isinstance(sms, ConsoleSMS)
-        for to, message in reversed(sms.sent):
-            if to == phone:
-                match = re.search(r"\b(\d{6})\b", message)
-                assert match
-                return match.group(1)
-        raise AssertionError(f"no SMS sent to {phone}")
-
     # ------------------------------------------------------------------ e-mail
     def emails_to(self, address: str) -> list[tuple[str, str]]:
         """(subject, text) of every e-mail sent to ``address``, oldest first."""
@@ -159,12 +147,14 @@ class Api:
                 return match.group(1)
         raise AssertionError(f"no e-mail code sent to {address}")
 
-    async def otp_login(self, phone: str) -> dict[str, Any]:
+    async def code_login(self, email: str) -> dict[str, Any]:
+        """A consumer sign-in with an e-mailed code (the account is created on first use)."""
         assert (
-            await self.client.post("/api/v1/auth/otp/request", json={"phone": phone})
+            await self.client.post("/api/v1/auth/email-otp/request", json={"email": email})
         ).status_code == 202
         response = await self.client.post(
-            "/api/v1/auth/otp/verify", json={"phone": phone, "code": self.last_code(phone)}
+            "/api/v1/auth/email-otp/verify",
+            json={"email": email, "code": self.last_email_code(email)},
         )
         assert response.status_code == 200, response.text
         body: dict[str, Any] = response.json()
@@ -202,12 +192,13 @@ class Api:
         phone: str | None = None,
         password: str | None = PASSWORD,
         global_role: RoleName = RoleName.CONSUMER,
+        no_email: bool = False,  # an account made by phone before SMS was removed
         **fields: Any,
     ) -> User:
         fields.setdefault("password_hash", hash_password(password) if password else None)
-        fields.setdefault("email_verified_at", datetime.now(UTC))  # an admin-made account
+        fields.setdefault("email_verified_at", None if no_email else datetime.now(UTC))
         user = User(
-            email=email if email is not None else new_email(),
+            email=None if no_email else (email if email is not None else new_email()),
             global_role=global_role.value,
             **fields,
         )

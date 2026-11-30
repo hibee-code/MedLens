@@ -21,7 +21,7 @@ def readiness_service(resources: Resources, settings: Settings) -> ReadinessServ
         timeout_seconds=settings.app.readiness_timeout_seconds,
         # Redis outages are survivable: permissions fall back to Postgres, session revocation
         # fails open for consumers and falls back to Postgres for privileged sessions, and
-        # sign-in by SMS code answers 503.
+        # sign-in by e-mailed code answers 503.
         degradable=frozenset({"redis"}),
     )
 

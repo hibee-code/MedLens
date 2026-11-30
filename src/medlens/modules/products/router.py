@@ -3,6 +3,7 @@ from uuid import UUID
 
 from fastapi import Depends, Form, Path, Query, Response, status
 
+from medlens.core.config import Settings
 from medlens.core.openapi import problem_responses
 from medlens.core.pagination import Cursor, Page, PageParams, build_page, page_params
 from medlens.core.routing import api_v1_router
@@ -42,7 +43,7 @@ from medlens.modules.rbac.access import Actor
 from medlens.modules.rbac.deps import CurrentActor, require_permissions
 from medlens.modules.rbac.permissions import Permission
 from medlens.ports.storage import StoragePort
-from medlens.resources import Resources, get_resources, get_storage
+from medlens.resources import Resources, get_app_settings, get_resources, get_storage
 
 router = api_v1_router("/products", tags=["products"])
 reference_images_router = api_v1_router("/reference-images", tags=["products"])
@@ -300,7 +301,8 @@ async def upload_reference_image(
     summary="Approve or reject a reference image",
     description=(
         "A human decision (`product:review`); approved images are used for visual matching. "
-        "Each image is reviewed once."
+        "Each image is reviewed once. A second person approves: the uploader may reject their "
+        "own image but not approve it (403)."
     ),
     responses=problem_responses(401, 403, 404, 409, 422),
 )
@@ -310,9 +312,14 @@ async def review_reference_image(
     actor: Reviewer,
     resources: ResourcesDep,
     storage: StorageDep,
+    settings: Annotated[Settings, Depends(get_app_settings)],
     meta: RequestMetaDep,
 ) -> ReferenceImageRead:
-    service = ReferenceImageService(resources.session_factory, storage)
+    service = ReferenceImageService(
+        resources.session_factory,
+        storage,
+        allow_self_approval=settings.verification.reference_image_self_approval,
+    )
     reference, label = await service.review(actor, image_id, body.status, body.note, meta)
     return _reference(reference, label)
 

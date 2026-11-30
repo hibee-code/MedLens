@@ -13,7 +13,7 @@ groups:
             The API stays up on its fallbacks (readiness reports "degraded"), but: access-token
             revocation is skipped for consumer actions (revoked consumer tokens work until they
             expire, at most 15 minutes) and read from Postgres for privileged sessions; sign-in by
-            SMS code answers 503; permission lookups and rate limits fall back or stop. Restore
+            e-mailed code answers 503; permission lookups and rate limits fall back or stop. Restore
             Redis.
 
   - name: medlens-auth

@@ -75,6 +75,7 @@ make greenbook-import-snapshot [CONFIRM=1]  # a checksum-verified Greenbook snap
 make onnx test-models          # export the models locally, compare them with the originals
 make retrieval-eval            # recall/MRR per reranker, evidence-bar calibration
 make ocr-benchmark PHOTOS=dir  # OCR engines on labelled photos (see scripts/ocr_benchmark.py)
+make visual-calibration DIR=dir  # visual-check scores and threshold advice on labelled photos
 ```
 
 Models: the worker image exports CLIP ViT-B/32 (image, 512-d), multilingual-e5-small (text,
@@ -100,9 +101,10 @@ scans as guests for the consumer. The demo's addresses use the reserved `.test` 
 the SMTP adapter never sends to. On a database seeded before 2026-11-19 (seeded staff and
 platform admin), run `make demo-reset ACCOUNTS=1 CONFIRM=1` once to erase those accounts.
 
-**Accounts.** Consumers sign themselves up and in with a 6-digit code, by SMS
-(`POST /auth/otp/request`, then `/auth/otp/verify`) or by e-mail (`/auth/email-otp/request`,
-then `/auth/email-otp/verify`); the account is created on first sign-in. Staff never sign up
+**Accounts.** E-mail is the only channel: MedLens sends no SMS. Consumers sign themselves up
+and in with a 6-digit code by e-mail (`POST /auth/email-otp/request`, then
+`/auth/email-otp/verify`); the account is created on first sign-in. Guests can also scan without
+an account (an `X-Device-Id` per app install). Staff never sign up
 alone and never sign in with a code: they sign in with e-mail, password and an authenticator app
 (MFA is required for every staff account). A staff account always belongs to an organization
 with a role, through one of two doors: the public registration form
@@ -334,6 +336,17 @@ are needed to tell rankers apart and to check the bar (CSV format in the script'
 PaddleOCR, the vision LLM) on labelled photos through the pipeline's own parsers, after checking
 the labels (format and photo guidance in the script's docstring). On the synthetic packs it is a
 smoke test; the OCR decision needs 100+ real photos.
+
+**Visual check.** Scan photos and reference images are cropped to the pack before they are
+embedded (`MEDLENS_VERIFICATION__PACK_CROP`, on; when no pack is found the full photo is used and
+the scan records `pack_detected: false`). The similarity to approved reference images is recorded
+with every scan (`signals.visual_check`) but changes no verdict until
+`MEDLENS_VERIFICATION__VISUAL_CHECK_SCORING` is turned on, after the thresholds are calibrated on
+real photos: `make visual-calibration DIR=dir` scores photos sorted into `dir/genuine`,
+`dir/fake` and `dir/proxy` (optionally `dir/reference`, or one such folder per product) with the
+production model, and writes `dir/visual-calibration-report.md` (distributions, false accepts and
+rejects at 0.85 / 0.60, a sweep, recommended thresholds). It changes no setting. A reference
+image is approved by someone other than its uploader.
 
 ## Roadmap to the production plan
 

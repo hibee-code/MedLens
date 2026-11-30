@@ -11,7 +11,7 @@ from medlens.core.config import AuthSettings
 from medlens.core.security import JwtKeyRing
 from medlens.modules.organizations.models import OrganizationType
 from medlens.modules.rbac.models import RoleName
-from tests.integration.api_support import PASSWORD, Api, new_phone
+from tests.integration.api_support import PASSWORD, Api, new_email, new_phone
 
 pytestmark = pytest.mark.integration
 
@@ -28,7 +28,7 @@ async def me_status(api: Api, access_token: str) -> int:
 
 
 async def test_refresh_rotates_and_reuse_ends_the_session(api: Api) -> None:
-    first = await api.otp_login(new_phone())
+    first = await api.code_login(new_email())
 
     rotated = await api.client.post(
         "/api/v1/auth/refresh", json={"refresh_token": first["refresh_token"]}
@@ -60,8 +60,8 @@ async def test_unknown_refresh_token_is_rejected(api: Api) -> None:
 
 
 async def test_logout_ends_this_session_only(api: Api) -> None:
-    phone = new_phone()
-    laptop, phone_app = await api.otp_login(phone), await api.otp_login(phone)
+    email = new_email()
+    laptop, phone_app = await api.code_login(email), await api.code_login(email)
 
     response = await api.client.post(
         "/api/v1/auth/logout", headers=api.bearer(laptop["access_token"])
@@ -78,8 +78,8 @@ async def test_logout_ends_this_session_only(api: Api) -> None:
 
 
 async def test_logout_all_ends_every_session(api: Api) -> None:
-    phone = new_phone()
-    sessions = [await api.otp_login(phone) for _ in range(3)]
+    email = new_email()
+    sessions = [await api.code_login(email) for _ in range(3)]
 
     response = await api.client.post(
         "/api/v1/auth/logout-all", headers=api.bearer(sessions[0]["access_token"])
@@ -214,8 +214,8 @@ async def test_password_change_rules_and_session_handling(api: Api) -> None:
     assert "auth.password_changed" in await api.audit_actions(user.id)
 
 
-async def test_phone_accounts_have_no_password_to_change(api: Api) -> None:
-    session = await api.otp_login(new_phone())
+async def test_code_accounts_have_no_password_to_change(api: Api) -> None:
+    session = await api.code_login(new_email())
 
     response = await api.client.post(
         "/api/v1/users/me/password",

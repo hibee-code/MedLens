@@ -5,6 +5,30 @@ decision log (CLAUDE.md §9).
 
 ## Unreleased (2026-11-18)
 
+### Changed (2026-11-25)
+
+- **The visual check no longer changes verdicts by default:** its similarity is still
+  computed and stored with each scan (`signals.visual_check`), and counts only with
+  `MEDLENS_VERIFICATION__VISUAL_CHECK_SCORING=true` (scorer version suffix `+visual`), pending
+  calibrated thresholds.
+- **Pack cropping before the visual check** (`MEDLENS_VERIFICATION__PACK_CROP`, on): scan photos
+  and reference images are cropped to the pack before embedding; reference images are re-embedded
+  by the hourly backfill (their embedding version gains `+packcrop-v1`).
+- **Visual calibration harness:** `scripts/eval.py --visual DIR` / `make visual-calibration
+  DIR=...`.
+- **Second-person approval of reference images:** `POST /api/v1/reference-images/{id}/review`
+  answers 403 when the uploader tries to approve their own image (rejecting it is still
+  allowed). `MEDLENS_VERIFICATION__REFERENCE_IMAGE_SELF_APPROVAL=true` lifts the rule in local
+  and test only; staging and production refuse to start with it.
+
+### Removed (2026-11-25)
+
+- **SMS:** `POST /api/v1/auth/otp/request` and `/auth/otp/verify` are gone (404). Consumers sign
+  in with an e-mailed code (`/auth/email-otp/request`, `/auth/email-otp/verify`) or scan as
+  guests. The settings `MEDLENS_SMS__*` and `MEDLENS_AUTH__OTP_TTL_SECONDS` are removed: delete
+  them from any `.env` (settings refuse unknown variables). Phone numbers already stored on
+  accounts are kept, encrypted, and stay searchable by platform admins.
+
 ### Changed (accounts, 2026-11-19)
 
 - **Consumers can sign in by e-mail as well as by SMS:** `POST /api/v1/auth/email-otp/request`

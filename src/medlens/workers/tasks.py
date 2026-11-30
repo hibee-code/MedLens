@@ -28,6 +28,7 @@ from medlens.modules.knowledge.ingestion import ingest_document as ingest
 from medlens.modules.organizations.models import Invitation
 from medlens.modules.products.models import ReferenceImage
 from medlens.modules.scans.models import Scan, ScanStatus
+from medlens.modules.verification.pack_crop import visual_embedding, visual_model_version
 from medlens.ports.storage import ObjectNotFoundError, StorageUnavailableError
 from medlens.queue import outbox
 from medlens.queue.celery_app import celery_app, task
@@ -163,7 +164,8 @@ def embed_reference_image(reference_image_id: str) -> bool:
         image = session.get(ReferenceImage, UUID(reference_image_id), with_for_update=True)
         if image is None or image.deleted_at is not None:
             return False
-        model = embedder.model_version
+        crop = runtime.settings.verification.pack_crop
+        model = visual_model_version(embedder, crop=crop)
         if image.embedding is not None and image.embedding_model_version == model:
             return False  # already done
         try:
@@ -172,8 +174,15 @@ def embed_reference_image(reference_image_id: str) -> bool:
             log.warning("reference_image.missing", reference_image_id=reference_image_id)
             return False
         image.phash = runtime.analyzer.assess(data).phash
-        image.embedding = embedder.embed_image(data)
+        # Cropped like scan photos are, so both are compared the same way.
+        image.embedding, cropped = visual_embedding(embedder, data, crop=crop)
         image.embedding_model_version = model
+        if cropped is not None and not cropped.detected:
+            log.warning(
+                "reference_image.no_pack_detected",
+                reference_image_id=reference_image_id,
+                reason=cropped.reason,
+            )
     return True
 
 
@@ -189,7 +198,9 @@ def backfill_reference_embeddings(limit: int = BACKFILL_BATCH) -> int:
         return 0
     stale = or_(
         ReferenceImage.embedding.is_(None),
-        ReferenceImage.embedding_model_version.is_distinct_from(embedder.model_version),
+        ReferenceImage.embedding_model_version.is_distinct_from(
+            visual_model_version(embedder, crop=get_runtime().settings.verification.pack_crop)
+        ),
     )
     with get_runtime().sessions() as session:
         ids = session.scalars(
