@@ -5,6 +5,32 @@ decision log (CLAUDE.md §9).
 
 ## Unreleased (2026-11-18)
 
+### Changed (2026-12-02)
+
+- **Shadow re-scores reach every affected scan:** batches of 1,000, LIKELY_GENUINE first; the
+  rest are queued for the next batch instead of only logged.
+
+### Changed (2026-11-30)
+
+- **Pack designs:** `POST/GET /api/v1/products/{nafdac}/pack-designs` (redesigns with a switch
+  date or last old-design batch; otherwise the old design matches for 36 months). Reference
+  uploads take an optional `pack_design_id`. Migration 0021.
+- **Reference images:** new sides `side`, `bottle`, `sachet`; new statuses `needs_retake` (the
+  worker's automatic check: quality gate, pack detection, near-duplicates) and `withdrawn`; the
+  response gains `pack_design_id`, `retake_reasons`, `withdrawn_at`, `withdrawal_kind`. Only
+  regulators approve or reject (platform admins get 403); a review before the automatic check is
+  409. A design is used for visual matching once 3 front, 2 back and (sold loose) 1 inner-pack
+  photo are approved (configurable).
+- **Withdrawal:** `POST /api/v1/reference-images/{id}/withdraw` (holder, regulator, or platform
+  admin with `urgency`); scans that used the image are re-scored in shadow and listed at
+  `GET /api/v1/reference-images/{id}/rescores`. Verdicts change only through review.
+- **Visual thresholds are settings** (`MEDLENS_VERIFICATION__VISUAL_MATCH_THRESHOLD` 0.85,
+  `..._VISUAL_MISMATCH_THRESHOLD` 0.60, provisional), at least 0.05 apart. Between them the
+  visual signal is a linear partial penalty and lowers confidence (x0.85), when scored.
+- **Calibration report:** lookalikes (`proxy/`) reported separately and never used to set
+  thresholds; recommended mismatch threshold keeps the 0.05 gap and at most 2% of genuine photos
+  with the full penalty; photos failing the quality gate are left out and listed as retakes.
+
 ### Changed (2026-11-25)
 
 - **The visual check no longer changes verdicts by default:** its similarity is still

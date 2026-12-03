@@ -1,12 +1,19 @@
-"""The visual-check calibration harness (verification/visual_calibration.py), on a tiny set of
-placeholder files and a stand-in embedder: no pack photos are used, downloaded or generated."""
+"""The visual-check calibration harness (verification/visual_calibration.py, scripts/eval.py
+--visual), on a tiny set of placeholder files and a stand-in embedder: no pack photos are used,
+downloaded or generated."""
 
+import importlib.util
+import math
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 
+from medlens.core.config import VISUAL_MIN_GAP
 from medlens.modules.verification.visual_calibration import (
     CURRENT_MATCH,
+    LOOKALIKES,
+    MAX_GENUINE_FULL_PENALTY,
     CalibrationError,
     discover,
     recommend,
@@ -15,8 +22,8 @@ from medlens.modules.verification.visual_calibration import (
     summarize,
 )
 
-# Placeholder "images": their bytes name a point on a circle, so the stand-in embedder turns
-# them into vectors with known cosine similarities (cos of the angle between them).
+# Placeholder "images": their bytes name an angle, so the stand-in embedder turns them into
+# vectors with known cosine similarities (cos of the angle between them).
 ANGLES = {
     "genuine": {"g1.jpg": 0, "g2.jpg": 10, "g3.jpg": 20},
     "fake": {"f1.jpg": 60, "f2.jpg": 80},
@@ -25,8 +32,6 @@ ANGLES = {
 
 
 def stand_in_embed(data: bytes) -> tuple[list[float], bool]:
-    import math
-
     angle = math.radians(float(data.decode()))
     return [math.cos(angle), math.sin(angle)], not data.startswith(b"8")
 
@@ -39,9 +44,12 @@ def make_set(root: Path, angles: dict[str, dict[str, int]] = ANGLES) -> Path:
     return root
 
 
+def scored(root: Path) -> list:  # type: ignore[type-arg]
+    return score(discover(root), stand_in_embed)
+
+
 def test_scores_follow_the_similarity_to_the_genuine_photos(tmp_path: Path) -> None:
-    samples = score(discover(make_set(tmp_path / "pack")), stand_in_embed)
-    by_name = {sample.path.name: sample for sample in samples}
+    by_name = {sample.path.name: sample for sample in scored(make_set(tmp_path / "pack"))}
 
     # Leave one out: g1 against g2 (10 degrees) is its best; f1 against g3 is 40 degrees.
     assert by_name["g1.jpg"].score == pytest.approx(0.9848, abs=1e-4)
@@ -50,46 +58,84 @@ def test_scores_follow_the_similarity_to_the_genuine_photos(tmp_path: Path) -> N
     assert by_name["f2.jpg"].pack_detected is False  # flagged by the embedder
 
 
-def test_summary_distributions_rates_sweep_and_advice(tmp_path: Path) -> None:
-    samples = score(discover(make_set(tmp_path / "pack")), stand_in_embed)
+def test_lookalikes_are_reported_apart_and_never_set_thresholds(tmp_path: Path) -> None:
+    summary = summarize(scored(make_set(tmp_path / "pack")))
 
-    summary = summarize(samples)
-
-    genuine = summary["distributions"]["genuine"]  # type: ignore[index]
     current = summary["current_thresholds"]
     recommended = summary["recommended"]
-    assert genuine["n"] == 3
-    assert genuine["min"] <= genuine["median"] <= genuine["max"]
-    assert sum(bucket["count"] for bucket in genuine["histogram"]) == 3
-    # The proxy scores 0.94, above 0.85: one of three non-genuine photos is accepted.
-    assert current["false_accept_rate"] == pytest.approx(1 / 3, abs=1e-3)  # type: ignore[index]
-    assert current["false_reject_rate"] == 0.0  # type: ignore[index]
-    assert summary["pack_not_detected"] == 1
-    assert len(summary["sweep"]) == 60  # type: ignore[arg-type]
-    # Favouring false rejects: the match threshold sits above every non-genuine score.
-    assert recommended["match"] > 0.9397  # type: ignore[index]
-    assert recommended["false_accept_rate"] == 0.0  # type: ignore[index]
-    assert recommended["mismatch"] < recommended["match"]  # type: ignore[index]
-    assert summary["warnings"]  # three photos per class is far too few
+    # The lookalike scores 0.94: accepted at 0.85, but not a counterfeit false accept.
+    assert current["lookalike_accept_rate"] == 1.0  # type: ignore[index]
+    assert current["counterfeit_false_accept_rate"] == 0.0  # type: ignore[index]
+    # Thresholds come from the fakes (best 0.77), not from the lookalike (0.94).
+    assert recommended["match"] == pytest.approx(0.77)  # type: ignore[index]
+    assert recommended["lookalike_accept_rate"] == 1.0  # type: ignore[index]
+
+
+def test_recommended_thresholds_keep_the_gap_and_the_genuine_bound(tmp_path: Path) -> None:
+    summary = summarize(scored(make_set(tmp_path / "pack")))
+
+    recommended = summary["recommended"]
+    gap = recommended["match"] - recommended["mismatch"]  # type: ignore[index]
+    assert gap >= VISUAL_MIN_GAP - 1e-9
+    assert recommended["genuine_full_penalty_rate"] <= MAX_GENUINE_FULL_PENALTY  # type: ignore[index]
+    assert recommended["provisional"] is True  # type: ignore[index]
+    assert summary["warnings"][0].startswith("every threshold is provisional")  # type: ignore[index]
+
+
+def test_the_genuine_full_penalty_bound_is_two_percent() -> None:
+    # 100 genuine photos: two at 0.5, the rest at 0.95; fakes at 0.7.
+    genuine = [0.5, 0.5] + [0.95] * 98
+    advice = recommend(genuine, [0.7], max_genuine_full_penalty=0.02)
+    stricter = recommend(genuine, [0.7], max_genuine_full_penalty=0.01)
+
+    assert MAX_GENUINE_FULL_PENALTY == 0.02
+    assert advice["match"] == pytest.approx(0.71)
+    assert advice["mismatch"] == pytest.approx(0.66)  # the gap caps it
+    assert advice["genuine_full_penalty_rate"] == 0.02
+    assert stricter["mismatch"] == pytest.approx(0.49)  # below both genuine outliers
+
+
+def test_inseparable_packs_get_a_note() -> None:
+    advice = recommend([0.3, 0.3, 0.95], [0.97], max_genuine_full_penalty=0.0)
+
+    assert advice["notes"]  # every candidate gives a genuine photo the full penalty
+
+
+def test_photos_the_quality_gate_rejects_are_left_out(tmp_path: Path) -> None:
+    root = make_set(tmp_path / "pack")
+    (root / "genuine" / "blurry.jpg").write_bytes(b"5")
+
+    def quality(data: bytes) -> tuple[str, ...]:
+        return ("BLURRY",) if data == b"5" else ()
+
+    samples = score(discover(root), stand_in_embed, quality)
+    summary = summarize(samples)
+
+    blurry = next(sample for sample in samples if sample.path.name == "blurry.jpg")
+    assert (blurry.score, blurry.retake) == (None, ("BLURRY",))
+    assert summary["retake"] == {"genuine": 1, "fake": 0, "proxy": 0}
+    assert summary["distributions"]["genuine"]["n"] == 3  # type: ignore[index]
 
 
 def test_the_report_lists_everything(tmp_path: Path) -> None:
-    samples = score(discover(make_set(tmp_path / "pack")), stand_in_embed)
+    samples = scored(make_set(tmp_path / "pack"))
 
     report = render(summarize(samples), samples)
 
     assert "# Visual check calibration" in report
+    assert "**All thresholds are provisional**" in report
     assert f"match {CURRENT_MATCH}" in report
-    assert "| genuine | 3 |" in report
-    assert "## Recommendation" in report
+    assert LOOKALIKES in report
+    assert "lab-confirmed" in report
+    assert "## Recommendation (provisional)" in report
     assert "p1.jpg" in report
-    assert "Production thresholds are unchanged" in report
 
 
 def test_one_folder_per_product_and_a_reference_folder(tmp_path: Path) -> None:
     make_set(tmp_path / "set" / "augmentin")
-    other = make_set(tmp_path / "set" / "coartem", {"genuine": {"g.jpg": 0}, "fake": {},
-                                                     "proxy": {}})  # fmt: skip
+    other = make_set(
+        tmp_path / "set" / "coartem", {"genuine": {"g.jpg": 0}, "fake": {}, "proxy": {}}
+    )
     (other / "reference").mkdir()
     (other / "reference" / "r.jpg").write_bytes(b"0")
 
@@ -122,24 +168,16 @@ def test_a_folder_without_classes_fails_clearly(tmp_path: Path) -> None:
 
 
 def test_leave_one_out_needs_two_genuine_photos(tmp_path: Path) -> None:
-    root = make_set(tmp_path / "pack", {"genuine": {"a.jpg": 0}, "fake": {"f.jpg": 50},
-                                        "proxy": {"p.jpg": 30}})  # fmt: skip
+    root = make_set(
+        tmp_path / "pack", {"genuine": {"a.jpg": 0}, "fake": {"f.jpg": 50}, "proxy": {"p.jpg": 30}}
+    )
 
     with pytest.raises(CalibrationError, match="at least two genuine photos"):
         discover(root)
 
 
-def test_the_advice_tolerates_a_set_false_accept_budget() -> None:
-    advice = recommend([0.95, 0.93, 0.9, 0.7], [0.92, 0.6, 0.5, 0.4], max_false_accept=0.25)
-
-    assert advice["match"] == pytest.approx(0.61)
-    assert advice["false_accept_rate"] == 0.25
-
-
 # ------------------------------------------------------------------------- scripts/eval.py --visual
-def eval_script():  # type: ignore[no-untyped-def]
-    import importlib.util
-
+def eval_script() -> ModuleType:
     path = Path(__file__).resolve().parents[2] / "scripts" / "eval.py"
     spec = importlib.util.spec_from_file_location("eval_script", path)
     assert spec is not None
@@ -167,7 +205,25 @@ def test_eval_writes_the_report_without_touching_settings(tmp_path: Path) -> Non
     assert report.read_text().startswith("# Visual check calibration")
     assert (root / "visual-calibration-report.json").exists()
     assert result["current_thresholds"]["match"] == CURRENT_MATCH
-    assert result["recommended"]["match"] > 0.9
+    assert result["recommended"]["provisional"] is True
+
+
+def test_eval_uses_the_production_quality_gate(tmp_path: Path) -> None:
+    from medlens.core.config import VerificationSettings
+
+    gate = eval_script().quality_gate(VerificationSettings())
+
+    assert "TOO_SMALL" in gate(_tiny_jpeg())
+
+
+def _tiny_jpeg() -> bytes:
+    import io
+
+    from PIL import Image
+
+    buffer = io.BytesIO()
+    Image.new("RGB", (40, 30), (120, 120, 120)).save(buffer, format="JPEG")
+    return buffer.getvalue()
 
 
 def test_eval_fails_clearly_on_a_missing_folder_or_an_empty_class(

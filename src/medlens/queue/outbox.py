@@ -18,6 +18,7 @@ from medlens.db.models import OutboxEvent
 SCAN_RECEIVED = "scan.received"
 SCAN_COMPLETED = "scan.completed"
 REFERENCE_IMAGE_UPLOADED = "reference_image.uploaded"
+REFERENCE_IMAGE_WITHDRAWN = "reference_image.withdrawn"
 SESSIONS_REVOKED = "auth.sessions_revoked"
 KNOWLEDGE_DOCUMENT_UPLOADED = "knowledge.document_uploaded"
 

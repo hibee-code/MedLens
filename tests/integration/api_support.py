@@ -25,6 +25,7 @@ from medlens.adapters.fakes import (
     AsyncFakeLLMProvider,
     AsyncFakeReranker,
     FakeBarcode,
+    FakeEmbedder,
     FakeImageAnalysis,
     FakeOcr,
     FakeQueryEmbedder,
@@ -117,6 +118,22 @@ def photo(size: tuple[int, int] = (64, 48)) -> bytes:
     image = Image.frombytes("RGB", size, os.urandom(size[0] * size[1] * 3))
     output = io.BytesIO()
     image.save(output, "JPEG")
+    return output.getvalue()
+
+
+def pack_photo(variant: int = 0) -> bytes:
+    """A placeholder pack (a dark-edged block on a plain background, not a real pack) that the
+    crop step detects; each variant is a different shot (position, colour, label)."""
+    from PIL import ImageDraw
+
+    picture = Image.new("RGB", (1200, 900), (235, 235, 230))
+    draw = ImageDraw.Draw(picture)
+    shift = (variant * 37) % 160
+    box = (280 + shift, 180 + shift // 2, 880 + shift, 680 + shift // 2)
+    draw.rectangle(box, fill=(40 + variant * 13 % 120, 90, 170), outline=(10, 10, 10), width=6)
+    draw.text((box[0] + 30, box[1] + 30), f"PLACEHOLDER {variant} {os.urandom(4).hex()}")
+    output = io.BytesIO()
+    picture.save(output, "JPEG", quality=92)
     return output.getvalue()
 
 
@@ -257,6 +274,22 @@ class Api:
         return await self._save(product)
 
     # ------------------------------------------------------------------ worker
+    def check_reference(self, image_id: object, analyzer: ImageAnalysisPort | None = None) -> str:
+        """The worker's automatic check of an uploaded reference image (fake readers and
+        embedder; the real crop step)."""
+        from medlens.workers.reference_images import check_and_embed
+
+        settings = self.app.state.settings
+        with self.sync_sessions() as session, session.begin():
+            return check_and_embed(
+                session,
+                SyncView(self.storage),
+                analyzer or FakeImageAnalysis(),
+                FakeEmbedder(dimension=settings.embeddings.image_dimension),
+                settings,
+                image_id if isinstance(image_id, UUID) else UUID(str(image_id)),
+            )
+
     def worker(
         self,
         *,

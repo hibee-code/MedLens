@@ -10,7 +10,7 @@ reader or model that is not installed leaves its signal unavailable, which lower
 instead of failing scans: without Tesseract, barcodes and the vision LLM read the pack.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -227,10 +227,26 @@ def build_runtime(settings: Settings) -> WorkerRuntime:
             config=config,
         )
 
+    shadow_config = replace(config, llm_enabled=False)
+
+    def shadow_pipeline(catalog: Catalog) -> VerificationPipeline:
+        """Shadow re-scores (a withdrawn reference image): no vision-model calls, no cost."""
+        return VerificationPipeline(
+            catalog=catalog,
+            scorer=scorer,
+            analyzer=analyzer,
+            barcode=barcode,
+            ocr=ocr,
+            llm=reader,
+            embedder=embedder,
+            config=shadow_config,
+        )
+
     verification = VerificationService(
         sessions,
         storage,
         pipeline,
+        shadow_pipeline=shadow_pipeline,
         duplicate_window=timedelta(hours=settings.verification.duplicate_window_hours),
         product_cache=(
             ProductCache(redis, ttl_seconds=settings.verification.product_cache_seconds)

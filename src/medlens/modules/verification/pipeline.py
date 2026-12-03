@@ -38,12 +38,14 @@ from medlens.core.identifiers import (
     sanitize_text,
 )
 from medlens.modules.products.models import RegistrationStatus
+from medlens.modules.products.pack_designs import eligible, expected_design
 from medlens.modules.verification.catalog import (
     AlertFacts,
     BatchFacts,
     Catalog,
     GtinOwner,
     ProductFacts,
+    ReferenceMatch,
 )
 from medlens.modules.verification.codes import ReasonCode
 from medlens.modules.verification.extraction import (
@@ -69,6 +71,7 @@ from medlens.modules.verification.scoring import (
     BARCODE_WEIGHTS,
     REGISTER_WEIGHTS,
     UNAVAILABLE,
+    VISUAL_WEIGHTS,
     WEIGHTS,
     RiskScorer,
     Score,
@@ -127,7 +130,8 @@ class PipelineConfig:
     spread_window_days: int = 30
     spread_state_limit: int = 3
     # Visual match: cosine similarity at or above `visual_match` is a match, at or below
-    # `visual_mismatch` a full mismatch, linear in between.
+    # `visual_mismatch` a full mismatch, linear in between (provisional, uncalibrated: the
+    # settings MEDLENS_VERIFICATION__VISUAL_*_THRESHOLD).
     visual_match: float = 0.85
     visual_mismatch: float = 0.60
     llm_enabled: bool = False
@@ -273,6 +277,26 @@ def _reading(reading: FieldReading | None) -> tuple[str | None, float]:
     return sanitize_text(reading.text), reading.confidence
 
 
+def quality_reasons(
+    assessment: ImageAssessment | None, config: PipelineConfig
+) -> tuple[ReasonCode, ...]:
+    """The quality gate: why a photo must be retaken (INCONCLUSIVE), or nothing. Unclear photos
+    end here; the visual check never judges them. A failed analyzer is not a bad photo: the
+    gate is skipped, not failed."""
+    if assessment is None:
+        return ()
+    reasons: list[ReasonCode] = []
+    if min(assessment.width, assessment.height) < config.min_side_pixels:
+        reasons.append(ReasonCode.TOO_SMALL)
+    if assessment.blur < config.blur_threshold:
+        reasons.append(ReasonCode.BLURRY)
+    if assessment.brightness < config.dark_threshold:
+        reasons.append(ReasonCode.TOO_DARK)
+    elif assessment.brightness > config.bright_threshold:
+        reasons.append(ReasonCode.TOO_BRIGHT)
+    return tuple(reasons)
+
+
 class VerificationPipeline:
     def __init__(
         self,
@@ -312,6 +336,8 @@ class VerificationPipeline:
             signals.update(dict.fromkeys(REGISTER_WEIGHTS, UNAVAILABLE))
         if self._config.barcode_check_scoring:
             signals.update(dict.fromkeys(BARCODE_WEIGHTS, UNAVAILABLE))
+        if self._config.visual_check_scoring:
+            signals.update(dict.fromkeys(VISUAL_WEIGHTS, UNAVAILABLE))
         register: RegisterCheck | None = None
         visual_check: dict[str, object] | None = None
         batch: BatchFacts | None = None
@@ -339,13 +365,19 @@ class VerificationPipeline:
             )
             if alerts is not None:
                 signals.update(_alert_signals(alerts))
-            visual = run.stage("visual", lambda: self._visual(scan, match.product))
+            made = (
+                batch.manufactured_on
+                if batch is not None and batch.manufactured_on is not None
+                else (extraction.manufactured_on.value if extraction.manufactured_on else None)
+            )
+            visual = run.stage("visual", lambda: self._visual(scan, match.product, made))
             if visual is not None:
-                visual_signal, visual_check = visual
+                visual_signal, design_signal, visual_check = visual
                 counted = self._config.visual_check_scoring and visual_signal.available
                 visual_check = {**visual_check, "counted": counted}
                 if self._config.visual_check_scoring:
                     signals[SignalName.VISUAL_MISMATCH] = visual_signal
+                    signals[SignalName.DESIGN_BATCH_MISMATCH] = design_signal
             gtin = extraction.gtin.value if extraction.gtin else None
             owner = run.stage("barcode_owner", lambda: self._gtin_owner(gtin)) if gtin else None
             register = check_register(match.product, extraction, batch, owner)
@@ -380,20 +412,7 @@ class VerificationPipeline:
 
     # ------------------------------------------------------------------ quality
     def _quality_reasons(self, assessment: ImageAssessment | None) -> tuple[ReasonCode, ...]:
-        """A failed analyzer is not a bad photo: the gate is skipped, not failed."""
-        if assessment is None:
-            return ()
-        config = self._config
-        reasons: list[ReasonCode] = []
-        if min(assessment.width, assessment.height) < config.min_side_pixels:
-            reasons.append(ReasonCode.TOO_SMALL)
-        if assessment.blur < config.blur_threshold:
-            reasons.append(ReasonCode.BLURRY)
-        if assessment.brightness < config.dark_threshold:
-            reasons.append(ReasonCode.TOO_DARK)
-        elif assessment.brightness > config.bright_threshold:
-            reasons.append(ReasonCode.TOO_BRIGHT)
-        return tuple(reasons)
+        return quality_reasons(assessment, self._config)
 
     # ------------------------------------------------------------------ extraction
     def _extract(self, scan: ScanInput, run: "_Run") -> Extraction:
@@ -608,10 +627,14 @@ class VerificationPipeline:
         return batch is not None and batch.expires_on < today
 
     # ------------------------------------------------------------------ visual
-    def _visual(self, scan: ScanInput, product: ProductFacts) -> tuple[Signal, dict[str, object]]:
-        """The visual signal and what to record about it (similarity, cropping, model)."""
+    def _visual(
+        self, scan: ScanInput, product: ProductFacts, made: date | None
+    ) -> tuple[Signal, Signal, dict[str, object]]:
+        """The visual signal, the design/batch signal and what to record about them: the scan is
+        compared with the pack designs its manufacture date (``made``; unknown: None) allows,
+        each design's reference set complete (pack_designs.py)."""
         if self._embedder is None:
-            return UNAVAILABLE, {"similarity": None, "reason": "no_image_model"}
+            return UNAVAILABLE, UNAVAILABLE, {"similarity": None, "reason": "no_image_model"}
         crop = self._config.pack_crop
         embedding, cropped = visual_embedding(self._embedder, scan.image, crop=crop)
         version = visual_model_version(self._embedder, crop=crop)
@@ -622,19 +645,48 @@ class VerificationPipeline:
                 log.info(
                     "visual.no_pack_detected", scan_id=str(scan.scan_id), reason=cropped.reason
                 )
-        similarity = self._catalog.reference_similarity(
-            product.id, embedding, model_version=version
-        )
-        if similarity is None:
-            # No approved reference images (or none re-embedded yet after a model or cropping
-            # change): lowers confidence only.
-            return UNAVAILABLE, {**record, "similarity": None, "reason": "no_reference_images"}
+        matches = self._catalog.reference_matches(product.id, embedding, model_version=version)
+        if not matches:
+            # No pack design with a complete approved reference set (or none re-embedded yet
+            # after a model or cropping change): lowers confidence only.
+            no_set = {**record, "similarity": None, "reason": "no_complete_reference_set"}
+            return UNAVAILABLE, UNAVAILABLE, no_set
+        allowed = [
+            match
+            for match in matches
+            if eligible(match.window, manufactured_on=made, at=scan.received_at)
+        ]
+        design = self._design_signal(matches, made)
+        if not allowed:
+            no_design = {**record, "similarity": None, "reason": "no_design_for_this_batch"}
+            return UNAVAILABLE, design, no_design
+        best = max(allowed, key=lambda match: match.similarity)
         high, low = self._config.visual_match, self._config.visual_mismatch
-        value = min(1.0, max(0.0, (high - similarity) / (high - low)))
-        record["similarity"] = round(similarity, 4)
-        return Signal(round(value, 4), {k: v for k, v in record.items() if k != "model_version"}), (
-            record
+        value = min(1.0, max(0.0, (high - best.similarity) / (high - low)))
+        record.update(
+            similarity=round(best.similarity, 4),
+            reference_image_id=str(best.image_id),
+            pack_design_id=str(best.window.design_id),
+            design_batch_mismatch=design.value,
         )
+        detail = {
+            key: value for key, value in record.items() if key in {"similarity", "pack_detected"}
+        }
+        return Signal(round(value, 4), detail), design, record
+
+    def _design_signal(self, matches: list[ReferenceMatch], made: date | None) -> Signal:
+        """1 when the pack clearly looks like another design than the one its batch was made in,
+        0 when it looks like its own; unavailable when the batch's design is not known."""
+        expected = expected_design([match.window for match in matches], made)
+        if expected is None:
+            return UNAVAILABLE
+        own = next((m for m in matches if m.window.design_id == expected), None)
+        others = [m for m in matches if m.window.design_id != expected]
+        threshold = self._config.visual_match
+        looks_like_other = any(m.similarity >= threshold for m in others)
+        if looks_like_other and (own is None or own.similarity < threshold):
+            return Signal(1.0, {"expected_design": str(expected)})
+        return Signal(0.0) if own is not None else UNAVAILABLE
 
     # ------------------------------------------------------------------ confidence
     @staticmethod

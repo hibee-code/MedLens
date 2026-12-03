@@ -36,6 +36,8 @@ ENV_PREFIX = "MEDLENS_"
 ENV_NESTED_DELIMITER = "__"
 
 # .env.example shows this value in place of every required secret. It is rejected everywhere.
+# Smallest distance between the visual match and mismatch thresholds (owner, 2026-11-30).
+VISUAL_MIN_GAP = 0.05
 SECRET_PLACEHOLDER = "CHANGE_ME"  # noqa: S105  # pragma: allowlist secret
 # Staging and production reject shorter secrets we choose ourselves (see SelfChosenSecret).
 MIN_SECRET_LENGTH = 32
@@ -516,9 +518,36 @@ class VerificationSettings(_Group):
     # thresholds calibrated on real photos (scripts/eval.py --visual): the similarity is still
     # computed and recorded with each scan (signals.visual_check), but cannot change a verdict.
     visual_check_scoring: bool = False
+    # Visual similarity (cosine, after cropping) at or above the match threshold is the same
+    # pack; at or below the mismatch threshold a full mismatch; in between a partial penalty
+    # that scales linearly and lowers confidence. PROVISIONAL: uncalibrated until the owner
+    # reviews `make visual-calibration` on real photos. At least VISUAL_MIN_GAP apart.
+    visual_match_threshold: float = Field(default=0.85, gt=0, le=1)
+    visual_mismatch_threshold: float = Field(default=0.60, ge=0, lt=1)
+    # Minimum approved reference images per pack design before visual matching uses it (owner,
+    # 2026-11-30): front and back photos, plus inner-pack photos (blister, bottle, sachet) for
+    # designs sold loose. Side panels are recommended where they carry the NAFDAC number or batch.
+    reference_min_front: int = Field(default=3, ge=1, le=20)
+    reference_min_back: int = Field(default=2, ge=0, le=20)
+    reference_min_inner: int = Field(default=1, ge=0, le=20)
+    # Varied angles and lighting: a photo within this many bits (perceptual hash) of another
+    # photo of the same design and side is a near-duplicate and goes back for a retake.
+    reference_distinct_bits: int = Field(default=6, ge=0, le=32)
+    # A redesign without a declared switch date or last old-design batch: the old design stays
+    # matchable this long (old stock on shelves).
+    pack_design_grace_months: int = Field(default=36, ge=1, le=120)
     # real: OpenCV quality gate, zxing barcodes, Tesseract when installed (the `vision` group);
     # fake: no readers (tests).
     readers: Literal["real", "fake"] = "real"
+
+    @model_validator(mode="after")
+    def _visual_threshold_gap(self) -> Self:
+        if self.visual_match_threshold - self.visual_mismatch_threshold < VISUAL_MIN_GAP - 1e-9:
+            raise ValueError(
+                f"visual_match_threshold must exceed visual_mismatch_threshold by at least "
+                f"{VISUAL_MIN_GAP} (a partial-penalty zone between them)"
+            )
+        return self
 
     @model_validator(mode="after")
     def _ordered(self) -> Self:

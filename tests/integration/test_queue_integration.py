@@ -31,7 +31,7 @@ from medlens.queue.celery_app import build_celery_config, celery_app
 from medlens.queue.relay import relay_once
 from medlens.workers import failures, tasks
 from medlens.workers.runtime import WorkerRuntime, set_runtime
-from tests.integration.api_support import Api, photo
+from tests.integration.api_support import Api, pack_photo, photo
 from tests.support import reset_celery_clients
 
 pytestmark = pytest.mark.integration
@@ -337,62 +337,304 @@ async def test_exhausted_retries_fail_the_scan(api: Api, worker_runtime: WorkerR
     assert scan.error_code == "retries_exhausted"
 
 
-async def test_reference_images_are_embedded_once(api: Api, worker_runtime: WorkerRuntime) -> None:
+async def test_uploads_are_checked_then_embedded_once(
+    api: Api, worker_runtime: WorkerRuntime
+) -> None:
+    from medlens.modules.products.models import ImageSide, ReferenceImage, ReferenceStatus
+
+    product = await api.create_product()
+
+    def stored(data: bytes, side: ImageSide = ImageSide.FRONT) -> str:
+        key = f"reference-images/{uuid4()}.jpg"
+        api.storage.put_sync(key, data, content_type="image/jpeg")
+        with worker_runtime.sessions() as session, session.begin():
+            image = ReferenceImage(product_id=product.id, side=side, s3_key=key)
+            session.add(image)
+            session.flush()
+            return str(image.id)
+
+    good = stored(pack_photo(1))
+    no_pack = stored(photo((900, 700)))
+
+    first = tasks.embed_reference_image.run(good)
+    second = tasks.embed_reference_image.run(good)
+    missing = tasks.embed_reference_image.run(str(uuid4()))
+    retake = tasks.embed_reference_image.run(no_pack)
+
+    with worker_runtime.sessions() as session:
+        image = session.get(ReferenceImage, UUID(good))
+        failed = session.get(ReferenceImage, UUID(no_pack))
+    assert (first, second, missing, retake) == ("embedded", "skipped", "missing", "needs_retake")
+    assert image is not None
+    assert image.embedding is not None
+    assert len(image.embedding) == worker_runtime.settings.embeddings.image_dimension
+    assert image.embedding_model_version == "fake-embedder-1+packcrop-v1"
+    assert image.quality_checked_at is not None
+    assert image.phash is not None
+    assert failed is not None
+    assert (failed.status, failed.retake_reasons) == (
+        ReferenceStatus.NEEDS_RETAKE,
+        ["no_pack_detected"],
+    )
+    assert failed.embedding is None  # never usable, never embedded
+
+
+async def test_the_quality_gate_sends_blurry_photos_back(
+    api: Api, worker_runtime: WorkerRuntime
+) -> None:
+    from medlens.adapters.fakes import FakeImageAnalysis
     from medlens.modules.products.models import ImageSide, ReferenceImage
+    from medlens.ports.image_analysis import ImageAssessment
 
     product = await api.create_product()
     key = f"reference-images/{uuid4()}.jpg"
-    api.storage.put_sync(key, photo(), content_type="image/jpeg")
+    api.storage.put_sync(key, pack_photo(2), content_type="image/jpeg")
     with worker_runtime.sessions() as session, session.begin():
-        image = ReferenceImage(product_id=product.id, side=ImageSide.FRONT, s3_key=key)
+        image = ReferenceImage(product_id=product.id, side=ImageSide.BACK, s3_key=key)
         session.add(image)
         session.flush()
-        image_id = str(image.id)
+        image_id = image.id
+    worker_runtime.analyzer = FakeImageAnalysis(
+        default=ImageAssessment(width=1200, height=1600, blur=5.0, brightness=128.0, phash=3)
+    )
 
-    first = tasks.embed_reference_image.run(image_id)
-    second = tasks.embed_reference_image.run(image_id)
-    missing = tasks.embed_reference_image.run(str(uuid4()))
+    outcome = tasks.embed_reference_image.run(str(image_id))
 
     with worker_runtime.sessions() as session:
-        stored = session.get(ReferenceImage, UUID(image_id))
-    assert (first, second, missing) == (True, False, False)
-    assert stored is not None
-    assert stored.embedding is not None
-    assert len(stored.embedding) == worker_runtime.settings.embeddings.image_dimension
-    assert stored.phash is not None
+        checked = session.get(ReferenceImage, image_id)
+    assert outcome == "needs_retake"
+    assert checked is not None
+    assert checked.retake_reasons == ["BLURRY"]
 
 
-async def test_the_backfill_queues_images_without_a_current_embedding(
+async def test_the_backfill_queues_unchecked_and_stale_images_and_refreshes_readiness(
     api: Api, worker_runtime: WorkerRuntime, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from medlens.modules.products.models import ImageSide, ReferenceImage
+    from medlens.modules.products.models import (
+        ImageSide,
+        PackDesign,
+        ReferenceImage,
+        ReferenceStatus,
+    )
 
     product = await api.create_product()
+    now = datetime.now(UTC)
     with worker_runtime.sessions() as session, session.begin():
-        images = [
-            ReferenceImage(product_id=product.id, side=ImageSide.FRONT, s3_key=f"r/{uuid4()}.jpg"),
+        design = PackDesign(product_id=product.id, label="Ready set", sold_loose=False)
+        session.add(design)
+        session.flush()
+        unchecked = ReferenceImage(
+            product_id=product.id, side=ImageSide.FRONT, s3_key=f"r/{uuid4()}.jpg"
+        )
+        stale = ReferenceImage(
+            product_id=product.id,
+            side=ImageSide.BACK,
+            s3_key=f"r/{uuid4()}.jpg",
+            quality_checked_at=now,
+            embedding=[0.0] * worker_runtime.settings.embeddings.image_dimension,
+            embedding_model_version="an-older-model",
+        )
+        approved = [
             ReferenceImage(
                 product_id=product.id,
-                side=ImageSide.BACK,
+                pack_design_id=design.id,
+                side=side,
                 s3_key=f"r/{uuid4()}.jpg",
-                embedding=[0.0] * worker_runtime.settings.embeddings.image_dimension,
-                embedding_model_version="an-older-model",
-            ),
+                status=ReferenceStatus.APPROVED,
+                quality_checked_at=now,
+            )
+            for side in (ImageSide.FRONT,) * 3 + (ImageSide.BACK,) * 2
         ]
-        session.add_all(images)
+        session.add_all([unchecked, stale, *approved])
         session.flush()
-        wanted = {str(image.id) for image in images}
+        unchecked_id, stale_id, design_id = str(unchecked.id), str(stale.id), design.id
     queued: list[str] = []
     monkeypatch.setattr(
         tasks.embed_reference_image, "apply_async", lambda args: queued.append(args[0])
     )
 
     count = tasks.backfill_reference_embeddings.run(limit=10_000)
-
-    assert count == len(queued)
-    assert wanted <= set(queued)
+    queued_with_model = set(queued)
+    queued.clear()
     worker_runtime.embedder = None
-    assert tasks.backfill_reference_embeddings.run() == 0
+    without_model = tasks.backfill_reference_embeddings.run(limit=10_000)
+
+    with worker_runtime.sessions() as session:
+        ready = session.get(PackDesign, design_id)
+    assert count >= 2
+    assert {unchecked_id, stale_id} <= queued_with_model
+    assert without_model == len(queued)
+    assert unchecked_id in queued  # the check needs no model
+    assert stale_id not in queued
+    assert ready is not None
+    assert ready.visual_ready is True  # 3 front + 2 back, not sold loose
+
+
+async def test_a_withdrawal_is_relayed_to_the_shadow_rescore(
+    api: Api, worker_runtime: WorkerRuntime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from medlens.db.models import OutboxEvent as Event
+    from medlens.queue.outbox import REFERENCE_IMAGE_WITHDRAWN
+
+    sent: list[tuple[str, list[object]]] = []
+    monkeypatch.setattr(
+        tasks.celery_app,
+        "send_task",
+        lambda name, args=None, **kwargs: sent.append((name, list(args or []))),
+    )
+    image_id = uuid4()
+    event = Event(
+        event_type=REFERENCE_IMAGE_WITHDRAWN,
+        aggregate_type="reference_image",
+        aggregate_id=image_id,
+        payload={"approved_at": None, "withdrawn_at": "2026-11-30T10:00:00+00:00"},
+    )
+
+    tasks.dispatch(event)
+
+    assert sent == [
+        ("medlens.reference_images.rescore", [image_id, None, "2026-11-30T10:00:00+00:00"])
+    ]
+
+
+async def test_scans_that_used_a_withdrawn_image_are_rescored_in_shadow(
+    api: Api, worker_runtime: WorkerRuntime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from medlens.modules.products.models import ImageSide, ReferenceImage, ReferenceStatus
+    from medlens.modules.scans.models import Scan, ShadowRescore, ShadowStatus, Verdict
+    from medlens.modules.verification.scoring import Score
+
+    product = await api.create_product()
+    approved_at = datetime.now(UTC) - timedelta(days=2)
+    with worker_runtime.sessions() as session, session.begin():
+        image = ReferenceImage(
+            product_id=product.id,
+            side=ImageSide.FRONT,
+            s3_key=f"r/{uuid4()}.jpg",
+            status=ReferenceStatus.WITHDRAWN,
+            reviewed_at=approved_at,
+        )
+        session.add(image)
+        session.flush()
+        image_id = image.id
+
+        def scan(verdict: Verdict, reference: object) -> Scan:
+            row = Scan(
+                matched_product_id=product.id,
+                pipeline_verdict=verdict,
+                final_verdict=verdict,
+                signals={"visual_check": {"similarity": 0.9, "reference_image_id": reference}},
+            )
+            session.add(row)
+            return row
+
+        used_genuine = scan(Verdict.LIKELY_GENUINE, str(image_id))
+        used_flagged = scan(Verdict.SUSPICIOUS, str(image_id))
+        unrecorded = scan(Verdict.LIKELY_GENUINE, None)  # before the id was recorded
+        another = scan(Verdict.LIKELY_GENUINE, str(uuid4()))  # used another image
+        session.flush()
+        ids = {row.id: row.final_verdict for row in (used_genuine, used_flagged, unrecorded)}
+        another_id, unrecorded_id = another.id, unrecorded.id
+
+    def shadow(scan_id: UUID) -> Score | None:
+        if scan_id == unrecorded_id:
+            raise RuntimeError("photo unreadable")
+        return Score(Verdict.SUSPICIOUS, 0.45, 0.7, False, (), (), "weighted-rules-v3+barcode")
+
+    monkeypatch.setattr(worker_runtime.verification, "shadow_score", shadow)
+
+    done = tasks.rescore_after_withdrawal.run(
+        str(image_id), approved_at.isoformat(), datetime.now(UTC).isoformat()
+    )
+    again = tasks.rescore_after_withdrawal.run(
+        str(image_id), approved_at.isoformat(), datetime.now(UTC).isoformat()
+    )
+
+    with worker_runtime.sessions() as session:
+        rows = {
+            row.scan_id: row
+            for row in session.scalars(
+                select(ShadowRescore).where(ShadowRescore.reference_image_id == image_id)
+            )
+        }
+        verdicts = {
+            row.id: row.final_verdict
+            for row in session.scalars(select(Scan).where(Scan.id.in_(list(ids))))
+        }
+    assert done == 2
+    assert again == 0  # every affected scan already has its row (failures stay listed)
+    assert another_id not in rows
+    assert rows[used_genuine.id].priority == 0  # LIKELY_GENUINE -> SUSPICIOUS first
+    assert rows[used_flagged.id].priority == 2  # unchanged
+    assert rows[unrecorded_id].status is ShadowStatus.FAILED
+    assert rows[unrecorded_id].error == "RuntimeError"
+    assert verdicts == ids  # the scans themselves never change
+
+
+async def test_rescores_run_in_batches_genuine_first_until_every_scan_is_done(
+    api: Api, worker_runtime: WorkerRuntime
+) -> None:
+    from medlens.db.models import OutboxEvent as Event
+    from medlens.modules.products.models import ImageSide, ReferenceImage, ReferenceStatus
+    from medlens.modules.scans.models import Scan, ShadowRescore, Verdict
+    from medlens.modules.verification.scoring import Score
+    from medlens.queue.outbox import REFERENCE_IMAGE_WITHDRAWN
+    from medlens.workers.reference_images import shadow_rescore
+
+    product = await api.create_product()
+    with worker_runtime.sessions() as session, session.begin():
+        image = ReferenceImage(
+            product_id=product.id,
+            side=ImageSide.FRONT,
+            s3_key=f"r/{uuid4()}.jpg",
+            status=ReferenceStatus.WITHDRAWN,
+        )
+        session.add(image)
+        session.flush()
+        image_id = image.id
+        verdicts = [Verdict.SUSPICIOUS, Verdict.LIKELY_GENUINE, Verdict.UNREGISTERED]
+        for verdict in verdicts:  # the genuine one is made second, re-scored first
+            session.add(
+                Scan(
+                    matched_product_id=product.id,
+                    pipeline_verdict=verdict,
+                    final_verdict=verdict,
+                    signals={
+                        "visual_check": {"similarity": 0.9, "reference_image_id": str(image_id)}
+                    },
+                )
+            )
+
+    withdrawn_at = datetime.now(UTC)
+
+    def same(scan_id: UUID) -> Score:
+        return Score(Verdict.SUSPICIOUS, 0.4, 0.7, False, (), (), "v")
+
+    def batch() -> tuple[list[Verdict | None], int]:
+        with worker_runtime.sessions() as session, session.begin():
+            shadow_rescore(session, image_id, None, withdrawn_at, same, limit=1)
+        with worker_runtime.sessions() as session:
+            rows = session.scalars(
+                select(ShadowRescore)
+                .where(ShadowRescore.reference_image_id == image_id)
+                .order_by(ShadowRescore.created_at)
+            ).all()
+            events = session.scalars(
+                select(Event).where(
+                    Event.event_type == REFERENCE_IMAGE_WITHDRAWN,
+                    Event.aggregate_id == str(image_id),
+                )
+            ).all()
+            return [row.was_verdict for row in rows], len(events)
+
+    first, after_first = batch()
+    _, after_second = batch()
+    every, after_third = batch()
+
+    assert first == [Verdict.LIKELY_GENUINE]  # LIKELY_GENUINE first
+    assert (after_first, after_second) == (1, 2)  # more remained: the next batch is queued
+    assert sorted(every, key=str) == sorted(verdicts, key=str)  # every scan reached
+    assert after_third == 2  # nothing left: no further batch
 
 
 async def test_revocations_reach_redis_through_the_outbox(

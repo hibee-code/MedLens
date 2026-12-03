@@ -343,10 +343,23 @@ the scan records `pack_detected: false`). The similarity to approved reference i
 with every scan (`signals.visual_check`) but changes no verdict until
 `MEDLENS_VERIFICATION__VISUAL_CHECK_SCORING` is turned on, after the thresholds are calibrated on
 real photos: `make visual-calibration DIR=dir` scores photos sorted into `dir/genuine`,
-`dir/fake` and `dir/proxy` (optionally `dir/reference`, or one such folder per product) with the
-production model, and writes `dir/visual-calibration-report.md` (distributions, false accepts and
-rejects at 0.85 / 0.60, a sweep, recommended thresholds). It changes no setting. A reference
-image is approved by someone other than its uploader.
+`dir/fake` (real counterfeits, lab-confirmed when available) and `dir/proxy` (wrong-product
+lookalikes, reported separately, never used to set thresholds), optionally `dir/reference` or
+one such folder per product, with the production model, and writes
+`dir/visual-calibration-report.md`: distributions, counterfeit false accepts and false rejects at
+the current thresholds, a sweep, and provisional recommended thresholds (at least 0.05 apart, at
+most 2% of genuine photos with the full penalty). Photos the quality gate would reject are left
+out. It changes no setting: set `MEDLENS_VERIFICATION__VISUAL_MATCH_THRESHOLD` and
+`..._VISUAL_MISMATCH_THRESHOLD` (provisional 0.85 / 0.60) after review. A reference image is
+approved by someone other than its uploader.
+
+**Reference images and pack designs.** The registration holder (or an organisation it
+authorised) declares pack designs (`/products/{nafdac}/pack-designs`, redesigns tied to batches)
+and uploads photos of genuine packs. The worker checks each photo (quality gate, pack detection,
+near-duplicates: vary angle and lighting) before a regulator approves or rejects it; platform
+admins never approve. A design is matched once it has 3 front, 2 back and, for products sold
+loose, 1 inner-pack photo approved (configurable). Withdrawing an image is immediate; scans that
+used it are re-scored in shadow and listed for regulators (`/reference-images/{id}/rescores`).
 
 ## Roadmap to the production plan
 

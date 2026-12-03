@@ -21,10 +21,8 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from medlens.core.errors import Conflict, Forbidden, NotFound, ValidationFailed
 from medlens.core.identifiers import normalize_batch_number, normalize_nafdac_number
-from medlens.core.ids import uuid7
 from medlens.core.pagination import PageParams
 from medlens.core.request_meta import RequestMeta
-from medlens.core.uploads import ValidatedImage
 from medlens.db.session import UnitOfWork
 from medlens.modules.audit.service import AuditService
 from medlens.modules.organizations.models import (
@@ -35,11 +33,9 @@ from medlens.modules.organizations.models import (
 from medlens.modules.products.models import (
     INACTIVE_REGISTRATIONS,
     Batch,
-    ImageSide,
     Product,
     ProductAuthorization,
     ProductClaim,
-    ReferenceImage,
     RegistrationStatus,
     ReviewStatus,
 )
@@ -48,14 +44,11 @@ from medlens.modules.products.repository import (
     ProductAuthorizationRepository,
     ProductClaimRepository,
     ProductRepository,
-    ReferenceImageRepository,
 )
 from medlens.modules.products.schemas import BatchWrite
 from medlens.modules.rbac import policies
 from medlens.modules.rbac.access import Actor
 from medlens.modules.rbac.permissions import Permission
-from medlens.ports.storage import StoragePort
-from medlens.queue import outbox
 
 PRODUCT_NOT_FOUND = "No registered product has this NAFDAC number."
 MAX_IMPORT_ROWS = 5000
@@ -336,146 +329,6 @@ def parse_batch_csv(data: bytes) -> dict[str, BatchWrite]:
 
 def _row_error(line: int, column: str, message: str, kind: str) -> dict[str, object]:
     return {"loc": ["body", "file", line, column], "msg": message, "type": kind}
-
-
-# --------------------------------------------------------------------------- reference images
-SELF_APPROVAL = (
-    "You uploaded this image: another reviewer must approve it. You may still reject it."
-)
-
-
-class ReferenceImageService:
-    def __init__(
-        self,
-        sessions: async_sessionmaker[AsyncSession],
-        storage: StoragePort,
-        *,
-        allow_self_approval: bool = False,
-    ) -> None:
-        self._sessions = sessions
-        self._storage = storage
-        # Local and test only (settings refuse it elsewhere): the uploader may approve.
-        self._allow_self_approval = allow_self_approval
-
-    async def upload(
-        self,
-        actor: Actor,
-        nafdac_number: str,
-        image: ValidatedImage,
-        side: ImageSide,
-        meta: RequestMeta,
-    ) -> tuple[ReferenceImage, ProductLabel]:
-        async with UnitOfWork(self._sessions) as uow:
-            product = await _product(uow.session, nafdac_number)
-            authorized = await _authorized(uow.session, product)
-            if not policies.can_upload_reference_images(actor, product, authorized):
-                raise Forbidden(
-                    "Only the product's registration holder, or an organisation it authorised, "
-                    "can upload reference images."
-                )
-            _warn_without_holder(product, "reference_image_upload")
-            product_id, number, label = product.id, product.nafdac_number, ProductLabel.of(product)
-        image_id = uuid7()
-        key = f"reference-images/{product_id}/{image_id}.jpg"
-        # Stored first: a crash before the commit leaves an unreferenced object (swept by the
-        # bucket lifecycle), never a row pointing at nothing.
-        await self._storage.put(key, image.jpeg, content_type="image/jpeg")
-        async with UnitOfWork(self._sessions) as uow:
-            reference = ReferenceImage(
-                id=image_id,
-                product_id=product_id,
-                side=side,
-                s3_key=key,
-                uploaded_by=actor.user_id,
-                organization_id=_org_id(actor),
-            )
-            uow.session.add(reference)
-            await outbox.emit(
-                uow.session,
-                outbox.REFERENCE_IMAGE_UPLOADED,
-                aggregate_type="reference_image",
-                aggregate_id=image_id,
-            )
-            await AuditService(uow.session).record(
-                "reference_image.uploaded",
-                actor_user_id=actor.user_id,
-                actor_org_id=_org_id(actor),
-                resource_type="reference_image",
-                resource_id=image_id,
-                meta=meta,
-                details={"nafdac_number": number, "side": side.value},
-            )
-            await uow.commit()
-        return reference, label
-
-    async def list_page(
-        self, actor: Actor, nafdac_number: str, params: PageParams
-    ) -> tuple[list[ReferenceImage], ProductLabel]:
-        async with UnitOfWork(self._sessions) as uow:
-            product = await _product(uow.session, nafdac_number)
-            authorized = await _authorized(uow.session, product)
-            if not policies.can_read_reference_images(actor, product, authorized):
-                raise NotFound(PRODUCT_NOT_FOUND)
-            images = await ReferenceImageRepository(uow.session).list_page(
-                params, ReferenceImage.product_id == product.id
-            )
-            return images, ProductLabel.of(product)
-
-    async def review(
-        self,
-        actor: Actor,
-        image_id: UUID,
-        status: ReviewStatus,
-        note: str | None,
-        meta: RequestMeta,
-    ) -> tuple[ReferenceImage, ProductLabel]:
-        if not policies.can_review_products(actor):
-            raise Forbidden("Reviewing reference images needs the product:review permission.")
-        async with UnitOfWork(self._sessions) as uow:
-            reference = await ReferenceImageRepository(uow.session).for_update(image_id)
-            if reference is None:
-                raise NotFound("Reference image not found.")
-            if reference.status is not ReviewStatus.PENDING:
-                raise Conflict(f"This image was already {reference.status.value}.")
-            audit = AuditService(uow.session)
-            own_upload = reference.uploaded_by is not None and reference.uploaded_by == (
-                actor.user_id
-            )
-            if own_upload and status is ReviewStatus.APPROVED and not self._allow_self_approval:
-                # Second-person rule: an approved image changes what scans are compared with.
-                await audit.record(
-                    "reference_image.self_approval_refused",
-                    actor_user_id=actor.user_id,
-                    actor_org_id=_org_id(actor),
-                    resource_type="reference_image",
-                    resource_id=image_id,
-                    meta=meta,
-                )
-                await uow.commit()
-                raise Forbidden(SELF_APPROVAL)
-            reference.status = status
-            reference.verified_by = actor.user_id
-            reference.reviewed_at = _now()
-            product = await uow.session.get(Product, reference.product_id)
-            details: dict[str, object] = {"uploaded_by": str(reference.uploaded_by)}
-            if note:
-                details["note"] = note
-            if own_upload:
-                details["own_upload"] = True
-            await audit.record(
-                f"reference_image.{status.value}",
-                actor_user_id=actor.user_id,
-                actor_org_id=_org_id(actor),
-                resource_type="reference_image",
-                resource_id=image_id,
-                meta=meta,
-                details=details,
-            )
-            if product is None:
-                raise NotFound(PRODUCT_NOT_FOUND)
-            label = ProductLabel.of(product)
-            await uow.commit()
-        return reference, label
 
 
 # --------------------------------------------------------------------------- claims

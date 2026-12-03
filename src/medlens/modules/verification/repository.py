@@ -15,11 +15,13 @@ from medlens.modules.knowledge.models import (
 )
 from medlens.modules.products.models import (
     Batch,
+    PackDesign,
     Product,
     ProductGtin,
     ReferenceImage,
-    ReviewStatus,
+    ReferenceStatus,
 )
+from medlens.modules.products.pack_designs import DesignWindow
 from medlens.modules.products.register import ingredients_from_json
 from medlens.modules.scans.models import Scan, ScanStatus
 from medlens.modules.verification.catalog import (
@@ -28,6 +30,7 @@ from medlens.modules.verification.catalog import (
     BatchSpread,
     GtinOwner,
     ProductFacts,
+    ReferenceMatch,
 )
 from medlens.modules.verification.product_cache import ProductCache
 
@@ -175,20 +178,37 @@ class SqlCatalog:
         ).first()
         return GtinOwner(_facts(row[0]), row[1].value) if row else None
 
-    def reference_similarity(
+    def reference_matches(
         self, product_id: UUID, embedding: list[float], *, model_version: str
-    ) -> float | None:
+    ) -> list[ReferenceMatch]:
         distance = ReferenceImage.embedding.cosine_distance(embedding)
-        best = self._session.scalar(
-            select(func.min(distance)).where(
+        rows = self._session.execute(
+            select(PackDesign, ReferenceImage.id, distance)
+            .join(PackDesign, PackDesign.id == ReferenceImage.pack_design_id)
+            .where(
                 ReferenceImage.product_id == product_id,
-                ReferenceImage.status == ReviewStatus.APPROVED,
+                ReferenceImage.status == ReferenceStatus.APPROVED,
                 ReferenceImage.deleted_at.is_(None),
                 ReferenceImage.embedding.is_not(None),
                 ReferenceImage.embedding_model_version == model_version,
+                PackDesign.visual_ready.is_(True),
             )
-        )
-        return None if best is None else 1.0 - float(best)
+            .distinct(ReferenceImage.pack_design_id)
+            .order_by(ReferenceImage.pack_design_id, distance)
+        ).all()
+        return [
+            ReferenceMatch(
+                window=DesignWindow(
+                    design_id=design.id,
+                    manufactured_from=design.manufactured_from,
+                    manufactured_until=design.manufactured_until,
+                    matchable_until=design.matchable_until,
+                ),
+                image_id=image_id,
+                similarity=1.0 - float(best),
+            )
+            for design, image_id, best in rows
+        ]
 
     def near_duplicate(
         self, phash: int, *, owner: ColumnElement[bool], since: datetime, exclude_scan: UUID

@@ -6501,7 +6501,7 @@
           "products"
         ],
         "summary": "Upload a reference image of the genuine pack",
-        "description": "Multipart upload (`image`, `side`) by the product's registration holder or an organisation it authorised. The image is validated and re-encoded like scan photos. It is used for visual matching only after a reviewer approves it.",
+        "description": "Multipart upload (`image`, `side`, optional `pack_design_id`; default: the product's latest pack design) by the product's registration holder or an organisation it authorised. The image is validated and re-encoded like scan photos (metadata stripped). The worker then checks it like a scan photo (quality gate, pack detection, and near-duplicates of the same design and side: vary the angle and lighting); a failure turns it `needs_retake` with the reasons. A regulator then approves or rejects it. A design is used for visual matching once its approved photos meet the minimum set: 3 front, 2 back, and 1 inner pack (blister, bottle or sachet) when sold loose; side panels are recommended where they carry the NAFDAC number or batch.",
         "operationId": "products-upload_reference_image",
         "security": [
           {
@@ -6678,6 +6678,317 @@
                 },
                 "schema": {
                   "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/products/{nafdac_number}/pack-designs": {
+      "post": {
+        "tags": [
+          "products"
+        ],
+        "summary": "Declare a pack design",
+        "description": "By the registration holder or an organisation it authorised. A redesign names the design it replaces and when the switch happened: `switch_date` (first manufacture date in the new design) or `last_old_batch` (a declared batch). The old design then matches batches made up to the switch, the new one those made after. Without either, the old design stays matchable for 36 months. Audited.",
+        "operationId": "products-declare_pack_design",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "apiKeyAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "nafdac_number",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 32,
+              "description": "NAFDAC number, e.g. 04-0005 (case and separators are free).",
+              "title": "Nafdac Number"
+            },
+            "description": "NAFDAC number, e.g. 04-0005 (case and separators are free)."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PackDesignCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PackDesignRead"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, expired or invalid credentials.",
+            "content": {
+              "application/problem+json": {
+                "example": {
+                  "type": "urn:medlens:problem:unauthorized",
+                  "title": "Authentication required",
+                  "status": 401,
+                  "detail": "Missing, expired or invalid credentials.",
+                  "instance": "/api/v1/scans/0190a8d4-6f5e-7c3a-9b1e-2f4d6a8c0e12",
+                  "request_id": "0190a8d4-6f5e-7c3a-9b1e-2f4d6a8c0e13"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Authenticated, but not allowed to do this.",
+            "content": {
+              "application/problem+json": {
+                "example": {
+                  "type": "urn:medlens:problem:forbidden",
+                  "title": "Forbidden",
+                  "status": 403,
+                  "detail": "Authenticated, but not allowed to do this.",
+                  "instance": "/api/v1/scans/0190a8d4-6f5e-7c3a-9b1e-2f4d6a8c0e12",
+                  "request_id": "0190a8d4-6f5e-7c3a-9b1e-2f4d6a8c0e13"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The resource does not exist or is not visible to the caller.",
+            "content": {
+              "application/problem+json": {
+                "example": {
+                  "type": "urn:medlens:problem:not-found",
+                  "title": "Resource not found",
+                  "status": 404,
+                  "detail": "The resource does not exist or is not visible to the caller.",
+                  "instance": "/api/v1/scans/0190a8d4-6f5e-7c3a-9b1e-2f4d6a8c0e12",
+                  "request_id": "0190a8d4-6f5e-7c3a-9b1e-2f4d6a8c0e13"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The request conflicts with the current state of the resource.",
+            "content": {
+              "application/problem+json": {
+                "example": {
+                  "type": "urn:medlens:problem:conflict",
+                  "title": "Conflict with the current state of the resource",
+                  "status": 409,
+                  "detail": "The request conflicts with the current state of the resource.",
+                  "instance": "/api/v1/scans/0190a8d4-6f5e-7c3a-9b1e-2f4d6a8c0e12",
+                  "request_id": "0190a8d4-6f5e-7c3a-9b1e-2f4d6a8c0e13"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "One or more fields are invalid; see `errors`.",
+            "content": {
+              "application/problem+json": {
+                "example": {
+                  "type": "urn:medlens:problem:validation-failed",
+                  "title": "Validation failed",
+                  "status": 422,
+                  "detail": "One or more fields are invalid; see `errors`.",
+                  "instance": "/api/v1/scans/0190a8d4-6f5e-7c3a-9b1e-2f4d6a8c0e12",
+                  "request_id": "0190a8d4-6f5e-7c3a-9b1e-2f4d6a8c0e13",
+                  "errors": [
+                    {
+                      "loc": [
+                        "query",
+                        "limit"
+                      ],
+                      "msg": "Input should be less than or equal to 100",
+                      "type": "less_than_equal"
+                    }
+                  ]
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationProblemDetail"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "products"
+        ],
+        "summary": "List a product's pack designs",
+        "description": "Newest first, each with its manufacture window, whether its reference set is complete (`visual_ready`) and what it still lacks. Visible to the product's manufacturer and to reviewers.",
+        "operationId": "products-list_pack_designs",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "apiKeyAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "nafdac_number",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 32,
+              "description": "NAFDAC number, e.g. 04-0005 (case and separators are free).",
+              "title": "Nafdac Number"
+            },
+            "description": "NAFDAC number, e.g. 04-0005 (case and separators are free)."
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "description": "Items per page (1-100).",
+              "default": 20,
+              "title": "Limit"
+            },
+            "description": "Items per page (1-100)."
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 200
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Opaque `next_cursor` from the previous page. Omit for the first page.",
+              "title": "Cursor"
+            },
+            "description": "Opaque `next_cursor` from the previous page. Omit for the first page."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_PackDesignRead_"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, expired or invalid credentials.",
+            "content": {
+              "application/problem+json": {
+                "example": {
+                  "type": "urn:medlens:problem:unauthorized",
+                  "title": "Authentication required",
+                  "status": 401,
+                  "detail": "Missing, expired or invalid credentials.",
+                  "instance": "/api/v1/scans/0190a8d4-6f5e-7c3a-9b1e-2f4d6a8c0e12",
+                  "request_id": "0190a8d4-6f5e-7c3a-9b1e-2f4d6a8c0e13"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Authenticated, but not allowed to do this.",
+            "content": {
+              "application/problem+json": {
+                "example": {
+                  "type": "urn:medlens:problem:forbidden",
+                  "title": "Forbidden",
+                  "status": 403,
+                  "detail": "Authenticated, but not allowed to do this.",
+                  "instance": "/api/v1/scans/0190a8d4-6f5e-7c3a-9b1e-2f4d6a8c0e12",
+                  "request_id": "0190a8d4-6f5e-7c3a-9b1e-2f4d6a8c0e13"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The resource does not exist or is not visible to the caller.",
+            "content": {
+              "application/problem+json": {
+                "example": {
+                  "type": "urn:medlens:problem:not-found",
+                  "title": "Resource not found",
+                  "status": 404,
+                  "detail": "The resource does not exist or is not visible to the caller.",
+                  "instance": "/api/v1/scans/0190a8d4-6f5e-7c3a-9b1e-2f4d6a8c0e12",
+                  "request_id": "0190a8d4-6f5e-7c3a-9b1e-2f4d6a8c0e13"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "One or more fields are invalid; see `errors`.",
+            "content": {
+              "application/problem+json": {
+                "example": {
+                  "type": "urn:medlens:problem:validation-failed",
+                  "title": "Validation failed",
+                  "status": 422,
+                  "detail": "One or more fields are invalid; see `errors`.",
+                  "instance": "/api/v1/scans/0190a8d4-6f5e-7c3a-9b1e-2f4d6a8c0e12",
+                  "request_id": "0190a8d4-6f5e-7c3a-9b1e-2f4d6a8c0e13",
+                  "errors": [
+                    {
+                      "loc": [
+                        "query",
+                        "limit"
+                      ],
+                      "msg": "Input should be less than or equal to 100",
+                      "type": "less_than_equal"
+                    }
+                  ]
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationProblemDetail"
                 }
               }
             }
@@ -7127,7 +7438,7 @@
           "products"
         ],
         "summary": "Approve or reject a reference image",
-        "description": "A human decision (`product:review`); approved images are used for visual matching. Each image is reviewed once. A second person approves: the uploader may reject their own image but not approve it (403).",
+        "description": "A regulator's decision (`product:review`); approved images count towards their pack design's reference set. Each image is reviewed once, after the automatic check (409 while it runs, or when the photo needs a retake). Platform admins never approve or reject, nobody approves an image they uploaded or one from their own organisation (403), and the uploader may still reject their own image.",
         "operationId": "products-review_reference_image",
         "security": [
           {
@@ -7233,6 +7544,315 @@
                   "title": "Conflict with the current state of the resource",
                   "status": 409,
                   "detail": "The request conflicts with the current state of the resource.",
+                  "instance": "/api/v1/scans/0190a8d4-6f5e-7c3a-9b1e-2f4d6a8c0e12",
+                  "request_id": "0190a8d4-6f5e-7c3a-9b1e-2f4d6a8c0e13"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "One or more fields are invalid; see `errors`.",
+            "content": {
+              "application/problem+json": {
+                "example": {
+                  "type": "urn:medlens:problem:validation-failed",
+                  "title": "Validation failed",
+                  "status": 422,
+                  "detail": "One or more fields are invalid; see `errors`.",
+                  "instance": "/api/v1/scans/0190a8d4-6f5e-7c3a-9b1e-2f4d6a8c0e12",
+                  "request_id": "0190a8d4-6f5e-7c3a-9b1e-2f4d6a8c0e13",
+                  "errors": [
+                    {
+                      "loc": [
+                        "query",
+                        "limit"
+                      ],
+                      "msg": "Input should be less than or equal to 100",
+                      "type": "less_than_equal"
+                    }
+                  ]
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationProblemDetail"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/reference-images/{image_id}/withdraw": {
+      "post": {
+        "tags": [
+          "products"
+        ],
+        "summary": "Withdraw a reference image",
+        "description": "Takes the image out of use at once (a wrong photo): by the product's registration holder or an organisation it authorised, by a regulator, or by a platform admin for an urgent technical reason or an obvious mistake (`urgency`). Audited with the reason. Scans that used an approved image are re-scored in shadow (no model calls) and listed for regulators under `/reference-images/{id}/rescores`; their verdicts change only through review.",
+        "operationId": "products-withdraw_reference_image",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "apiKeyAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "image_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Image Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WithdrawRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReferenceImageRead"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, expired or invalid credentials.",
+            "content": {
+              "application/problem+json": {
+                "example": {
+                  "type": "urn:medlens:problem:unauthorized",
+                  "title": "Authentication required",
+                  "status": 401,
+                  "detail": "Missing, expired or invalid credentials.",
+                  "instance": "/api/v1/scans/0190a8d4-6f5e-7c3a-9b1e-2f4d6a8c0e12",
+                  "request_id": "0190a8d4-6f5e-7c3a-9b1e-2f4d6a8c0e13"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Authenticated, but not allowed to do this.",
+            "content": {
+              "application/problem+json": {
+                "example": {
+                  "type": "urn:medlens:problem:forbidden",
+                  "title": "Forbidden",
+                  "status": 403,
+                  "detail": "Authenticated, but not allowed to do this.",
+                  "instance": "/api/v1/scans/0190a8d4-6f5e-7c3a-9b1e-2f4d6a8c0e12",
+                  "request_id": "0190a8d4-6f5e-7c3a-9b1e-2f4d6a8c0e13"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The resource does not exist or is not visible to the caller.",
+            "content": {
+              "application/problem+json": {
+                "example": {
+                  "type": "urn:medlens:problem:not-found",
+                  "title": "Resource not found",
+                  "status": 404,
+                  "detail": "The resource does not exist or is not visible to the caller.",
+                  "instance": "/api/v1/scans/0190a8d4-6f5e-7c3a-9b1e-2f4d6a8c0e12",
+                  "request_id": "0190a8d4-6f5e-7c3a-9b1e-2f4d6a8c0e13"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The request conflicts with the current state of the resource.",
+            "content": {
+              "application/problem+json": {
+                "example": {
+                  "type": "urn:medlens:problem:conflict",
+                  "title": "Conflict with the current state of the resource",
+                  "status": 409,
+                  "detail": "The request conflicts with the current state of the resource.",
+                  "instance": "/api/v1/scans/0190a8d4-6f5e-7c3a-9b1e-2f4d6a8c0e12",
+                  "request_id": "0190a8d4-6f5e-7c3a-9b1e-2f4d6a8c0e13"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "One or more fields are invalid; see `errors`.",
+            "content": {
+              "application/problem+json": {
+                "example": {
+                  "type": "urn:medlens:problem:validation-failed",
+                  "title": "Validation failed",
+                  "status": 422,
+                  "detail": "One or more fields are invalid; see `errors`.",
+                  "instance": "/api/v1/scans/0190a8d4-6f5e-7c3a-9b1e-2f4d6a8c0e12",
+                  "request_id": "0190a8d4-6f5e-7c3a-9b1e-2f4d6a8c0e13",
+                  "errors": [
+                    {
+                      "loc": [
+                        "query",
+                        "limit"
+                      ],
+                      "msg": "Input should be less than or equal to 100",
+                      "type": "less_than_equal"
+                    }
+                  ]
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationProblemDetail"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/reference-images/{image_id}/rescores": {
+      "get": {
+        "tags": [
+          "products"
+        ],
+        "summary": "Scans re-scored after a withdrawal",
+        "description": "For regulators and platform admins: each scan that used the withdrawn image, with the verdict clients see (`was_verdict`) and the one today's data gives (`would_be_verdict`). Scans that were LIKELY_GENUINE and would now be flagged come first, then other changes, then unchanged ones. Nothing here changes a verdict: that takes a review.",
+        "operationId": "products-list_rescores",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "apiKeyAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "image_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Image Id"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "description": "Items per page (1-100).",
+              "default": 20,
+              "title": "Limit"
+            },
+            "description": "Items per page (1-100)."
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 200
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Opaque `next_cursor` from the previous page. Omit for the first page.",
+              "title": "Cursor"
+            },
+            "description": "Opaque `next_cursor` from the previous page. Omit for the first page."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_ShadowRescoreRead_"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, expired or invalid credentials.",
+            "content": {
+              "application/problem+json": {
+                "example": {
+                  "type": "urn:medlens:problem:unauthorized",
+                  "title": "Authentication required",
+                  "status": 401,
+                  "detail": "Missing, expired or invalid credentials.",
+                  "instance": "/api/v1/scans/0190a8d4-6f5e-7c3a-9b1e-2f4d6a8c0e12",
+                  "request_id": "0190a8d4-6f5e-7c3a-9b1e-2f4d6a8c0e13"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Authenticated, but not allowed to do this.",
+            "content": {
+              "application/problem+json": {
+                "example": {
+                  "type": "urn:medlens:problem:forbidden",
+                  "title": "Forbidden",
+                  "status": 403,
+                  "detail": "Authenticated, but not allowed to do this.",
+                  "instance": "/api/v1/scans/0190a8d4-6f5e-7c3a-9b1e-2f4d6a8c0e12",
+                  "request_id": "0190a8d4-6f5e-7c3a-9b1e-2f4d6a8c0e13"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The resource does not exist or is not visible to the caller.",
+            "content": {
+              "application/problem+json": {
+                "example": {
+                  "type": "urn:medlens:problem:not-found",
+                  "title": "Resource not found",
+                  "status": 404,
+                  "detail": "The resource does not exist or is not visible to the caller.",
                   "instance": "/api/v1/scans/0190a8d4-6f5e-7c3a-9b1e-2f4d6a8c0e12",
                   "request_id": "0190a8d4-6f5e-7c3a-9b1e-2f4d6a8c0e13"
                 },
@@ -14004,6 +14624,19 @@
             "$ref": "#/components/schemas/ImageSide",
             "description": "Which side of the pack the photo shows."
           },
+          "pack_design_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pack Design Id",
+            "description": "The pack design (default: the latest)."
+          },
           "image": {
             "type": "string",
             "contentMediaType": "application/octet-stream",
@@ -15676,7 +16309,10 @@
           "front",
           "back",
           "blister",
-          "leaflet"
+          "leaflet",
+          "side",
+          "bottle",
+          "sachet"
         ],
         "title": "ImageSide"
       },
@@ -17033,6 +17669,205 @@
           }
         ]
       },
+      "PackDesignCreate": {
+        "properties": {
+          "label": {
+            "type": "string",
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Label",
+            "description": "Free text. Any HTML is stripped; the result is plain text.",
+            "examples": [
+              "Seal was broken and the print looked faded."
+            ]
+          },
+          "sold_loose": {
+            "type": "boolean",
+            "title": "Sold Loose",
+            "description": "Sold out of the box (blisters, bottles, sachets): an inner-pack photo is part of the minimum reference set.",
+            "default": true
+          },
+          "replaces_design_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Replaces Design Id",
+            "description": "For a redesign: the design this one replaces."
+          },
+          "switch_date": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Switch Date",
+            "description": "First manufacture date in the new design."
+          },
+          "last_old_batch": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64,
+                "description": "Manufacturer batch (lot) number. Upper-cased, inner spaces removed.",
+                "examples": [
+                  "B2309-14"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Old Batch",
+            "description": "Or: the last batch made in the old design (declared with its manufacture date). Neither: the old design stays matchable for 36 months."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "label"
+        ],
+        "title": "PackDesignCreate",
+        "examples": [
+          {
+            "label": "2024 carton",
+            "sold_loose": true
+          },
+          {
+            "label": "2026 carton",
+            "last_old_batch": "EMZ2411",
+            "replaces_design_id": "0190a8d4-6f5e-7c3a-9b1e-2f4d6a8c0e70"
+          }
+        ]
+      },
+      "PackDesignRead": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "nafdac_number": {
+            "type": "string",
+            "title": "Nafdac Number"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "sold_loose": {
+            "type": "boolean",
+            "title": "Sold Loose"
+          },
+          "manufactured_from": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Manufactured From"
+          },
+          "manufactured_until": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Manufactured Until"
+          },
+          "matchable_until": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Matchable Until"
+          },
+          "replaces_design_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Replaces Design Id"
+          },
+          "visual_ready": {
+            "type": "boolean",
+            "title": "Visual Ready",
+            "description": "Its approved reference set is complete: visual matching uses this design."
+          },
+          "missing_photos": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Missing Photos",
+            "description": "Approved photos the minimum set still lacks, by part (front, back, inner)."
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "nafdac_number",
+          "label",
+          "sold_loose",
+          "manufactured_from",
+          "manufactured_until",
+          "matchable_until",
+          "replaces_design_id",
+          "visual_ready",
+          "missing_photos",
+          "created_at"
+        ],
+        "title": "PackDesignRead",
+        "examples": [
+          {
+            "created_at": "2026-11-30T08:00:00Z",
+            "id": "0190a8d4-6f5e-7c3a-9b1e-2f4d6a8c0e71",
+            "label": "2026 carton",
+            "manufactured_from": "2026-01-01",
+            "missing_photos": {
+              "back": 2,
+              "front": 2,
+              "inner": 1
+            },
+            "nafdac_number": "04-0289",
+            "replaces_design_id": "0190a8d4-6f5e-7c3a-9b1e-2f4d6a8c0e70",
+            "sold_loose": true,
+            "visual_ready": false
+          }
+        ]
+      },
       "Page_AdminUserRead_": {
         "properties": {
           "items": {
@@ -17418,6 +18253,41 @@
         ],
         "title": "Page[OrganizationRead]"
       },
+      "Page_PackDesignRead_": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/PackDesignRead"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor",
+            "description": "Cursor for the next page; null on the last."
+          },
+          "has_more": {
+            "type": "boolean",
+            "title": "Has More",
+            "description": "Whether another page exists."
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "next_cursor",
+          "has_more"
+        ],
+        "title": "Page[PackDesignRead]"
+      },
       "Page_ProductRead_": {
         "properties": {
           "items": {
@@ -17522,6 +18392,41 @@
           "has_more"
         ],
         "title": "Page[ScanRead]"
+      },
+      "Page_ShadowRescoreRead_": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ShadowRescoreRead"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor",
+            "description": "Cursor for the next page; null on the last."
+          },
+          "has_more": {
+            "type": "boolean",
+            "title": "Has More",
+            "description": "Whether another page exists."
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "next_cursor",
+          "has_more"
+        ],
+        "title": "Page[ShadowRescoreRead]"
       },
       "PasswordChange": {
         "properties": {
@@ -18237,7 +19142,8 @@
             "$ref": "#/components/schemas/ImageSide"
           },
           "status": {
-            "$ref": "#/components/schemas/ReviewStatus"
+            "$ref": "#/components/schemas/ReferenceStatus",
+            "description": "pending (being checked, then awaiting a regulator), needs_retake (failed the automatic check: see retake_reasons), approved, rejected or withdrawn."
           },
           "created_at": {
             "type": "string",
@@ -18261,6 +19167,48 @@
             "title": "Registration Inactive",
             "description": "The registration is suspended or revoked: its batches and reference images are kept, but flagged.",
             "default": false
+          },
+          "pack_design_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pack Design Id"
+          },
+          "retake_reasons": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Retake Reasons",
+            "description": "Why the automatic check sent the photo back: a quality-gate reason (BLURRY, TOO_DARK, TOO_BRIGHT, TOO_SMALL), no_pack_detected or near_duplicate (vary the angle or lighting)."
+          },
+          "withdrawn_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Withdrawn At"
+          },
+          "withdrawal_kind": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WithdrawalKind"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object",
@@ -18278,10 +19226,24 @@
             "created_at": "2026-11-03T09:00:00Z",
             "id": "0190a8d4-6f5e-7c3a-9b1e-2f4d6a8c0e40",
             "nafdac_number": "04-0005",
+            "pack_design_id": "0190a8d4-6f5e-7c3a-9b1e-2f4d6a8c0e70",
+            "retake_reasons": [],
             "side": "front",
             "status": "pending"
           }
         ]
+      },
+      "ReferenceStatus": {
+        "type": "string",
+        "enum": [
+          "pending",
+          "needs_retake",
+          "approved",
+          "rejected",
+          "withdrawn"
+        ],
+        "title": "ReferenceStatus",
+        "description": "A reference image's life (decision log, \"Manufacturer reference images\"): quality-checked\nby the worker, then approved or rejected by a regulator; withdrawable at any time."
       },
       "RefreshRequest": {
         "properties": {
@@ -19030,6 +19992,97 @@
         ],
         "title": "Severity"
       },
+      "ShadowRescoreRead": {
+        "properties": {
+          "scan_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Scan Id"
+          },
+          "scanned_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Scanned At"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "done",
+              "failed"
+            ],
+            "title": "Status"
+          },
+          "was_verdict": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Was Verdict",
+            "description": "The verdict clients see now."
+          },
+          "would_be_verdict": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Would Be Verdict",
+            "description": "The verdict today's data gives (no model calls); nothing changes it."
+          },
+          "would_be_risk": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Would Be Risk"
+          },
+          "changed": {
+            "type": "boolean",
+            "title": "Changed"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "scan_id",
+          "scanned_at",
+          "status",
+          "was_verdict",
+          "would_be_verdict",
+          "would_be_risk",
+          "changed",
+          "created_at"
+        ],
+        "title": "ShadowRescoreRead",
+        "examples": [
+          {
+            "changed": true,
+            "created_at": "2026-11-30T08:00:00Z",
+            "scan_id": "0190a8d4-6f5e-7c3a-9b1e-2f4d6a8c0e90",
+            "scanned_at": "2026-11-20T10:15:00Z",
+            "status": "done",
+            "was_verdict": "LIKELY_GENUINE",
+            "would_be_risk": 0.42,
+            "would_be_verdict": "SUSPICIOUS"
+          }
+        ]
+      },
       "StateCount": {
         "properties": {
           "state": {
@@ -19605,6 +20658,61 @@
           "regulator"
         ],
         "title": "Visibility"
+      },
+      "WithdrawRequest": {
+        "properties": {
+          "reason": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 3,
+            "title": "Reason",
+            "description": "Free text. Any HTML is stripped; the result is plain text.",
+            "examples": [
+              "Seal was broken and the print looked faded."
+            ]
+          },
+          "urgency": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "technical",
+                  "obvious_mistake"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Urgency",
+            "description": "Platform admins withdraw only urgently and must say why: a technical reason or an obvious mistake."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "reason"
+        ],
+        "title": "WithdrawRequest",
+        "examples": [
+          {
+            "reason": "Photo shows the old carton; uploaded by mistake."
+          },
+          {
+            "reason": "Image file corrupted after upload.",
+            "urgency": "technical"
+          }
+        ]
+      },
+      "WithdrawalKind": {
+        "type": "string",
+        "enum": [
+          "holder",
+          "reviewer",
+          "urgent_technical",
+          "urgent_mistake"
+        ],
+        "title": "WithdrawalKind"
       }
     },
     "securitySchemes": {

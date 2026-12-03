@@ -18,6 +18,13 @@ from medlens.modules.products.models import (
     ReferenceImage,
     ReviewStatus,
 )
+from medlens.modules.products.pack_designs import ReferenceMinimums
+from medlens.modules.products.references import (
+    DesignDeclaration,
+    DesignView,
+    PackDesignService,
+    ReferenceImageService,
+)
 from medlens.modules.products.schemas import (
     AuthorizationCreate,
     AuthorizationRead,
@@ -27,9 +34,13 @@ from medlens.modules.products.schemas import (
     ClaimCreate,
     ClaimRead,
     IngredientRead,
+    PackDesignCreate,
+    PackDesignRead,
     ProductRead,
     ReferenceImageRead,
     ReviewDecision,
+    ShadowRescoreRead,
+    WithdrawRequest,
 )
 from medlens.modules.products.service import (
     BatchService,
@@ -37,11 +48,11 @@ from medlens.modules.products.service import (
     ProductClaimService,
     ProductLabel,
     ProductService,
-    ReferenceImageService,
 )
 from medlens.modules.rbac.access import Actor
 from medlens.modules.rbac.deps import CurrentActor, require_permissions
 from medlens.modules.rbac.permissions import Permission
+from medlens.modules.scans.models import ShadowRescore, ShadowStatus
 from medlens.ports.storage import StoragePort
 from medlens.resources import Resources, get_app_settings, get_resources, get_storage
 
@@ -56,6 +67,7 @@ BatchWriter = Annotated[Actor, Depends(require_permissions(Permission.BATCH_WRIT
 ImageWriter = Annotated[Actor, Depends(require_permissions(Permission.REFERENCE_IMAGE_WRITE))]
 Reviewer = Annotated[Actor, Depends(require_permissions(Permission.PRODUCT_REVIEW, fresh=True))]
 Claimant = Annotated[Actor, Depends(require_permissions(Permission.ORG_MANAGE))]
+SettingsDep = Annotated[Settings, Depends(get_app_settings)]
 _BATCH_CREATED: dict[int | str, dict[str, Any]] = {
     201: {"description": "Batch created.", "model": BatchRead}
 }
@@ -100,6 +112,63 @@ def _reference(image: ReferenceImage, label: ProductLabel) -> ReferenceImageRead
         created_at=image.created_at,
         reviewed_at=image.reviewed_at,
         registration_inactive=label.registration_inactive,
+        pack_design_id=image.pack_design_id,
+        retake_reasons=list(image.retake_reasons or []),
+        withdrawn_at=image.withdrawn_at,
+        withdrawal_kind=image.withdrawal_kind,
+    )
+
+
+def _minimums(settings: Settings) -> ReferenceMinimums:
+    verification = settings.verification
+    return ReferenceMinimums(
+        front=verification.reference_min_front,
+        back=verification.reference_min_back,
+        inner=verification.reference_min_inner,
+    )
+
+
+def _references(
+    resources: Resources, storage: StoragePort, settings: Settings
+) -> ReferenceImageService:
+    return ReferenceImageService(
+        resources.session_factory,
+        storage,
+        allow_self_approval=settings.verification.reference_image_self_approval,
+        minimums=_minimums(settings),
+    )
+
+
+def _design(view: DesignView, label: ProductLabel) -> PackDesignRead:
+    design = view.design
+    return PackDesignRead(
+        id=design.id,
+        nafdac_number=label.nafdac_number,
+        label=design.label,
+        sold_loose=design.sold_loose,
+        manufactured_from=design.manufactured_from,
+        manufactured_until=design.manufactured_until,
+        matchable_until=design.matchable_until,
+        replaces_design_id=design.replaces_design_id,
+        visual_ready=design.visual_ready,
+        missing_photos=view.missing,
+        created_at=design.created_at,
+    )
+
+
+_UNCHANGED_PRIORITY = 2
+
+
+def _rescore(row: ShadowRescore) -> ShadowRescoreRead:
+    return ShadowRescoreRead(
+        scan_id=row.scan_id,
+        scanned_at=row.scan_created_at,
+        status=row.status.value,
+        was_verdict=row.was_verdict.value if row.was_verdict else None,
+        would_be_verdict=row.would_be_verdict.value if row.would_be_verdict else None,
+        would_be_risk=row.would_be_risk,
+        changed=row.status is ShadowStatus.DONE and row.priority < _UNCHANGED_PRIORITY,
+        created_at=row.created_at,
     )
 
 
@@ -257,9 +326,11 @@ async def list_reference_images(
     resources: ResourcesDep,
     storage: StorageDep,
     params: Params,
+    settings: SettingsDep,
 ) -> Page[ReferenceImageRead]:
-    service = ReferenceImageService(resources.session_factory, storage)
-    images, label = await service.list_page(actor, nafdac_number, params)
+    images, label = await _references(resources, storage, settings).list_page(
+        actor, nafdac_number, params
+    )
     return build_page(
         images,
         limit=params.limit,
@@ -274,10 +345,15 @@ async def list_reference_images(
     response_model=ReferenceImageRead,
     summary="Upload a reference image of the genuine pack",
     description=(
-        "Multipart upload (`image`, `side`) by the product's registration holder or an "
-        "organisation it authorised. The image "
-        "is validated and re-encoded like scan photos. It is used for visual matching only "
-        "after a reviewer approves it."
+        "Multipart upload (`image`, `side`, optional `pack_design_id`; default: the product's "
+        "latest pack design) by the product's registration holder or an organisation it "
+        "authorised. The image is validated and re-encoded like scan photos (metadata stripped). "
+        "The worker then checks it like a scan photo (quality gate, pack detection, and "
+        "near-duplicates of the same design and side: vary the angle and lighting); a failure "
+        "turns it `needs_retake` with the reasons. A regulator then approves or rejects it. A "
+        "design is used for visual matching once its approved photos meet the minimum set: 3 "
+        "front, 2 back, and 1 inner pack (blister, bottle or sachet) when sold loose; side "
+        "panels are recommended where they carry the NAFDAC number or batch."
     ),
     responses=problem_responses(401, 403, 404, 413, 415, 422, 503),
 )
@@ -288,11 +364,82 @@ async def upload_reference_image(
     actor: ImageWriter,
     resources: ResourcesDep,
     storage: StorageDep,
+    settings: SettingsDep,
     meta: RequestMetaDep,
+    pack_design_id: Annotated[
+        UUID | None, Form(description="The pack design (default: the latest).")
+    ] = None,
 ) -> ReferenceImageRead:
-    service = ReferenceImageService(resources.session_factory, storage)
-    reference, label = await service.upload(actor, nafdac_number, image, side, meta)
+    reference, label = await _references(resources, storage, settings).upload(
+        actor, nafdac_number, image, side, meta, pack_design_id
+    )
     return _reference(reference, label)
+
+
+@router.post(
+    "/{nafdac_number}/pack-designs",
+    status_code=status.HTTP_201_CREATED,
+    response_model=PackDesignRead,
+    summary="Declare a pack design",
+    description=(
+        "By the registration holder or an organisation it authorised. A redesign names the "
+        "design it replaces and when the switch happened: `switch_date` (first manufacture date "
+        "in the new design) or `last_old_batch` (a declared batch). The old design then matches "
+        "batches made up to the switch, the new one those made after. Without either, the old "
+        "design stays matchable for 36 months. Audited."
+    ),
+    responses=problem_responses(401, 403, 404, 409, 422),
+)
+async def declare_pack_design(
+    nafdac_number: NafdacPath,
+    body: PackDesignCreate,
+    actor: ImageWriter,
+    resources: ResourcesDep,
+    settings: SettingsDep,
+    meta: RequestMetaDep,
+) -> PackDesignRead:
+    service = PackDesignService(
+        resources.session_factory,
+        minimums=_minimums(settings),
+        grace_months=settings.verification.pack_design_grace_months,
+    )
+    declaration = DesignDeclaration(
+        label=body.label,
+        sold_loose=body.sold_loose,
+        replaces_design_id=body.replaces_design_id,
+        switch_date=body.switch_date,
+        last_old_batch=body.last_old_batch,
+    )
+    view, label = await service.declare(actor, nafdac_number, declaration, meta)
+    return _design(view, label)
+
+
+@router.get(
+    "/{nafdac_number}/pack-designs",
+    response_model=Page[PackDesignRead],
+    summary="List a product's pack designs",
+    description=(
+        "Newest first, each with its manufacture window, whether its reference set is complete "
+        "(`visual_ready`) and what it still lacks. Visible to the product's manufacturer and to "
+        "reviewers."
+    ),
+    responses=problem_responses(401, 403, 404, 422),
+)
+async def list_pack_designs(
+    nafdac_number: NafdacPath,
+    actor: CurrentActor,
+    resources: ResourcesDep,
+    settings: SettingsDep,
+    params: Params,
+) -> Page[PackDesignRead]:
+    service = PackDesignService(resources.session_factory, minimums=_minimums(settings))
+    views, label = await service.list_page(actor, nafdac_number, params)
+    return build_page(
+        views,
+        limit=params.limit,
+        cursor_of=lambda view: Cursor(created_at=view.design.created_at, id=view.design.id),
+        to_item=lambda view: _design(view, label),
+    )
 
 
 @reference_images_router.post(
@@ -300,9 +447,11 @@ async def upload_reference_image(
     response_model=ReferenceImageRead,
     summary="Approve or reject a reference image",
     description=(
-        "A human decision (`product:review`); approved images are used for visual matching. "
-        "Each image is reviewed once. A second person approves: the uploader may reject their "
-        "own image but not approve it (403)."
+        "A regulator's decision (`product:review`); approved images count towards their pack "
+        "design's reference set. Each image is reviewed once, after the automatic check "
+        "(409 while it runs, or when the photo needs a retake). Platform admins never approve "
+        "or reject, nobody approves an image they uploaded or one from their own organisation "
+        "(403), and the uploader may still reject their own image."
     ),
     responses=problem_responses(401, 403, 404, 409, 422),
 )
@@ -312,16 +461,72 @@ async def review_reference_image(
     actor: Reviewer,
     resources: ResourcesDep,
     storage: StorageDep,
-    settings: Annotated[Settings, Depends(get_app_settings)],
+    settings: SettingsDep,
     meta: RequestMetaDep,
 ) -> ReferenceImageRead:
-    service = ReferenceImageService(
-        resources.session_factory,
-        storage,
-        allow_self_approval=settings.verification.reference_image_self_approval,
+    reference, label = await _references(resources, storage, settings).review(
+        actor, image_id, body.reference_status, body.note, meta
     )
-    reference, label = await service.review(actor, image_id, body.status, body.note, meta)
     return _reference(reference, label)
+
+
+@reference_images_router.post(
+    "/{image_id}/withdraw",
+    response_model=ReferenceImageRead,
+    summary="Withdraw a reference image",
+    description=(
+        "Takes the image out of use at once (a wrong photo): by the product's registration "
+        "holder or an organisation it authorised, by a regulator, or by a platform admin for an "
+        "urgent technical reason or an obvious mistake (`urgency`). Audited with the reason. "
+        "Scans that used an approved image are re-scored in shadow (no model calls) and listed "
+        "for regulators under `/reference-images/{id}/rescores`; their verdicts change only "
+        "through review."
+    ),
+    responses=problem_responses(401, 403, 404, 409, 422),
+)
+async def withdraw_reference_image(
+    image_id: UUID,
+    body: WithdrawRequest,
+    actor: CurrentActor,
+    resources: ResourcesDep,
+    storage: StorageDep,
+    settings: SettingsDep,
+    meta: RequestMetaDep,
+) -> ReferenceImageRead:
+    reference, label = await _references(resources, storage, settings).withdraw(
+        actor, image_id, body.reason, body.urgency, meta
+    )
+    return _reference(reference, label)
+
+
+@reference_images_router.get(
+    "/{image_id}/rescores",
+    response_model=Page[ShadowRescoreRead],
+    summary="Scans re-scored after a withdrawal",
+    description=(
+        "For regulators and platform admins: each scan that used the withdrawn image, with the "
+        "verdict clients see (`was_verdict`) and the one today's data gives "
+        "(`would_be_verdict`). Scans that were LIKELY_GENUINE and would now be flagged come "
+        "first, then other changes, then unchanged ones. Nothing here changes a verdict: that "
+        "takes a review."
+    ),
+    responses=problem_responses(401, 403, 404, 422),
+)
+async def list_rescores(
+    image_id: UUID,
+    actor: CurrentActor,
+    resources: ResourcesDep,
+    storage: StorageDep,
+    settings: SettingsDep,
+    params: Params,
+) -> Page[ShadowRescoreRead]:
+    rows = await _references(resources, storage, settings).rescores_page(actor, image_id, params)
+    return build_page(
+        rows,
+        limit=params.limit,
+        cursor_of=lambda row: Cursor(created_at=row.created_at, id=row.id, rank=row.priority),
+        to_item=_rescore,
+    )
 
 
 # ------------------------------------------------------------------ authorisations

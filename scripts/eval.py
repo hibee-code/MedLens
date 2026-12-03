@@ -181,11 +181,11 @@ class SeedCatalog:
     def gtin_owner(self, gtin: str) -> GtinOwner | None:
         return self.gtins.get(gtin)
 
-    def reference_similarity(
+    def reference_matches(
         self, product_id: UUID, embedding: list[float], *, model_version: str
-    ) -> float | None:
+    ) -> list[Any]:
         del product_id, embedding, model_version  # no reference images in the eval
-        return None
+        return []
 
 
 # --------------------------------------------------------------------------- scans
@@ -415,10 +415,35 @@ def load_image_embedder() -> Any:
     return onnx.OnnxImageEmbedder(folder, settings.image_dimension)
 
 
+def quality_gate(verification: VerificationSettings) -> Any:
+    """The scan pipeline's quality gate (OpenCV, the production thresholds): retake reasons."""
+    from medlens.adapters.vision import OpenCvImageAnalysis
+    from medlens.modules.verification.pipeline import quality_reasons
+
+    analyzer = OpenCvImageAnalysis()
+    config = PipelineConfig(
+        min_side_pixels=verification.min_side_pixels,
+        blur_threshold=verification.blur_threshold,
+        dark_threshold=verification.dark_threshold,
+        bright_threshold=verification.bright_threshold,
+    )
+
+    def retake(data: bytes) -> tuple[str, ...]:
+        return tuple(reason.value for reason in quality_reasons(analyzer.assess(data), config))
+
+    return retake
+
+
 def evaluate_visual(
-    folder: Path, report: Path | None, *, crop: bool, embedder: Any = None
+    folder: Path,
+    report: Path | None,
+    *,
+    crop: bool,
+    embedder: Any = None,
+    quality: Any = None,
 ) -> dict[str, Any]:
-    """Score the labelled photos in ``folder`` and write the calibration report."""
+    """Score the labelled photos in ``folder`` and write the calibration report. Photos the
+    quality gate (``quality``) rejects are left out: they would be INCONCLUSIVE, not judged."""
     from medlens.modules.verification import visual_calibration as calibration
     from medlens.modules.verification.pack_crop import visual_embedding
 
@@ -429,7 +454,7 @@ def evaluate_visual(
         vector, cropped = visual_embedding(model, data, crop=crop)
         return vector, cropped.detected if cropped is not None else True
 
-    samples = calibration.score(products, embed)
+    samples = calibration.score(products, embed, quality)
     summary = calibration.summarize(samples)
     target = report or folder / "visual-calibration-report.md"
     target.write_text(calibration.render(summary, samples), encoding="utf-8")
@@ -438,7 +463,10 @@ def evaluate_visual(
         "report": str(target),
         "model_version": model.model_version,
         "pack_crop": crop,
-        **{key: summary[key] for key in ("samples", "pack_not_detected", "current_thresholds")},
+        **{
+            key: summary[key]
+            for key in ("samples", "pack_not_detected", "retake", "current_thresholds")
+        },
         "recommended": summary["recommended"],
         "warnings": summary["warnings"],
     }
@@ -484,8 +512,12 @@ def main(argv: list[str] | None = None) -> int:
         from medlens.modules.verification.visual_calibration import CalibrationError
 
         try:
+            settings = VerificationSettings()
             result = evaluate_visual(
-                args.visual, args.visual_report, crop=VerificationSettings().pack_crop
+                args.visual,
+                args.visual_report,
+                crop=settings.pack_crop,
+                quality=quality_gate(settings),
             )
         except CalibrationError as exc:
             sys.stderr.write(f"visual calibration: {exc}\n")

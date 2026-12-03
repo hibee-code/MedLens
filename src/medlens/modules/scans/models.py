@@ -11,8 +11,10 @@ from sqlalchemy import (
     ColumnElement,
     ForeignKey,
     Index,
+    SmallInteger,
     String,
     Text,
+    UniqueConstraint,
     false,
     func,
     text,
@@ -150,3 +152,42 @@ class Scan(Entity):
     idempotency_key: Mapped[str | None] = mapped_column(String(128))
     processing_ms: Mapped[int | None]
     error_code: Mapped[str | None] = mapped_column(String(64))
+
+
+class ShadowStatus(StrEnum):
+    PENDING = "pending"
+    DONE = "done"
+    FAILED = "failed"
+
+
+class ShadowRescore(Entity):
+    """A scan scored again with today's data after something it relied on was withdrawn (a
+    reference image). It never changes the scan: regulators see "was X, would now be Y", and
+    only a review changes a verdict (decision log, "Manufacturer reference images")."""
+
+    __tablename__ = "shadow_rescores"
+    __table_args__ = (
+        UniqueConstraint("scan_id", "reference_image_id"),
+        Index("ix_shadow_rescores_listing", "reference_image_id", "priority", "created_at", "id"),
+    )
+
+    # The scans table is partitioned (CLAUDE.md §7): the pair locates the scan; no foreign key.
+    scan_id: Mapped[UUID]
+    scan_created_at: Mapped[datetime]
+    reference_image_id: Mapped[UUID] = mapped_column(
+        ForeignKey("reference_images.id", ondelete="CASCADE")
+    )
+    product_id: Mapped[UUID | None] = mapped_column(ForeignKey("products.id", ondelete="SET NULL"))
+    status: Mapped[ShadowStatus] = mapped_column(
+        str_enum(ShadowStatus, "shadow_status"),
+        default=ShadowStatus.PENDING,
+        server_default="pending",
+    )
+    was_verdict: Mapped[Verdict | None] = mapped_column(str_enum(Verdict, "was_verdict"))
+    would_be_verdict: Mapped[Verdict | None] = mapped_column(str_enum(Verdict, "would_be_verdict"))
+    would_be_risk: Mapped[float | None]
+    would_be_scorer_version: Mapped[str | None] = mapped_column(String(64))
+    error: Mapped[str | None] = mapped_column(Text)
+    # Listing order for regulators (scans/rescore.py PRIORITY): 0 was LIKELY_GENUINE and would
+    # now be flagged, 1 another change, 2 unchanged, 3 not re-scored (pending or failed).
+    priority: Mapped[int] = mapped_column(SmallInteger, default=3, server_default=text("3"))

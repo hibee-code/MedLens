@@ -157,3 +157,25 @@ async def test_invalid_cursor_is_a_validation_problem(client: httpx.AsyncClient)
     assert response.json()["errors"] == [
         {"loc": ["query", "cursor"], "msg": "Invalid cursor", "type": "cursor"}
     ]
+
+
+def test_a_ranked_cursor_round_trips_and_rejects_a_bad_rank() -> None:
+    import base64
+    import json
+    from datetime import UTC, datetime
+    from uuid import uuid4
+
+    from medlens.core.pagination import Cursor, InvalidCursorError, decode_cursor, encode_cursor
+
+    cursor = Cursor(created_at=datetime(2026, 11, 30, tzinfo=UTC), id=uuid4(), rank=2)
+    plain = Cursor(created_at=cursor.created_at, id=cursor.id)
+    forged = base64.urlsafe_b64encode(
+        json.dumps(
+            {"v": 1, "t": cursor.created_at.isoformat(), "id": str(cursor.id), "r": "x"}
+        ).encode()
+    ).decode()
+
+    assert decode_cursor(encode_cursor(cursor)) == cursor
+    assert decode_cursor(encode_cursor(plain)).rank is None
+    with pytest.raises(InvalidCursorError, match="rank"):
+        decode_cursor(forged)

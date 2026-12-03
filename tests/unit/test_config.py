@@ -288,3 +288,30 @@ def test_reference_self_approval_is_off_by_default_and_allowed_locally(settings_
 
     assert default.verification.reference_image_self_approval is False
     assert local.verification.reference_image_self_approval is True
+
+
+def test_visual_thresholds_keep_a_gap(settings_factory) -> None:
+    with pytest.raises(ValidationError, match=r"at least 0\.05"):
+        settings_factory(
+            verification={"visual_match_threshold": 0.85, "visual_mismatch_threshold": 0.82}
+        )
+    settings = settings_factory(
+        verification={"visual_match_threshold": 0.9, "visual_mismatch_threshold": 0.85}
+    )
+
+    assert (
+        settings.verification.visual_match_threshold,
+        settings.verification.visual_mismatch_threshold,
+    ) == (0.9, 0.85)
+
+
+def test_the_pipeline_uses_the_visual_threshold_settings(settings_factory) -> None:
+    from medlens.modules.verification.service import pipeline_config
+
+    settings = settings_factory(
+        verification={"visual_match_threshold": 0.92, "visual_mismatch_threshold": 0.7}
+    )
+
+    config = pipeline_config(settings)
+
+    assert (config.visual_match, config.visual_mismatch) == (0.92, 0.7)

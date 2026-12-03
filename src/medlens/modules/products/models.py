@@ -63,6 +63,31 @@ class ImageSide(StrEnum):
     BACK = "back"
     BLISTER = "blister"
     LEAFLET = "leaflet"
+    SIDE = "side"  # a side panel: recommended where it carries the NAFDAC number or batch
+    BOTTLE = "bottle"
+    SACHET = "sachet"
+
+
+# The inner pack a product sold loose is handed over in (owner, 2026-11-30).
+INNER_PACK_SIDES = frozenset({ImageSide.BLISTER, ImageSide.BOTTLE, ImageSide.SACHET})
+
+
+class ReferenceStatus(StrEnum):
+    """A reference image's life (decision log, "Manufacturer reference images"): quality-checked
+    by the worker, then approved or rejected by a regulator; withdrawable at any time."""
+
+    PENDING = "pending"  # awaiting the worker's quality check, then a regulator
+    NEEDS_RETAKE = "needs_retake"  # failed the quality check: never usable
+    APPROVED = "approved"
+    REJECTED = "rejected"
+    WITHDRAWN = "withdrawn"  # taken out of use; scans that used it are re-scored in shadow
+
+
+class WithdrawalKind(StrEnum):
+    HOLDER = "holder"  # the registration holder (or an authorised organisation)
+    REVIEWER = "reviewer"  # a regulator
+    URGENT_TECHNICAL = "urgent_technical"  # platform admins: urgent withdrawals only
+    URGENT_MISTAKE = "urgent_mistake"
 
 
 class Product(Entity):
@@ -177,12 +202,48 @@ class Batch(Entity):
     )
 
 
+class PackDesign(Entity):
+    """One design of a product's pack, with the manufacture dates it was used for. A redesign
+    replaces a design: the holder declares the switch date or the last old-design batch, and
+    each design then matches the batches made in its own window. Unknown switch: the old design
+    stays matchable until ``matchable_until`` (36 months by default). Visual matching uses a
+    design only once its approved reference images meet the minimum set (``visual_ready``)."""
+
+    __tablename__ = "pack_designs"
+    __table_args__ = (
+        Index("ix_pack_designs_product_id", "product_id"),
+        CheckConstraint(
+            "manufactured_from IS NULL OR manufactured_until IS NULL "
+            "OR manufactured_until >= manufactured_from",
+            name="manufacture_window",
+        ),
+    )
+
+    product_id: Mapped[UUID] = mapped_column(ForeignKey("products.id", ondelete="CASCADE"))
+    label: Mapped[str] = mapped_column(Text)
+    # Sold loose (blisters, bottles, sachets handed out of the box): an inner-pack photo is
+    # part of the minimum set.
+    sold_loose: Mapped[bool] = mapped_column(default=True, server_default=text("true"))
+    manufactured_from: Mapped[date | None]  # None: from the product's first batch
+    manufactured_until: Mapped[date | None]  # None: still made in this design
+    matchable_until: Mapped[datetime | None]  # unknown switch date: old stock's grace period
+    replaces_design_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("pack_designs.id", ondelete="SET NULL")
+    )
+    declared_by: Mapped[UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    organization_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("organizations.id", ondelete="SET NULL")
+    )
+    visual_ready: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
+
+
 class ReferenceImage(Entity, SoftDelete):
     """A verified photo of a genuine pack, used for visual matching."""
 
     __tablename__ = "reference_images"
     __table_args__ = (
         Index("ix_reference_images_product_id", "product_id"),
+        Index("ix_reference_images_pack_design_id", "pack_design_id"),
         Index(
             "ix_reference_images_embedding",
             "embedding",
@@ -194,11 +255,24 @@ class ReferenceImage(Entity, SoftDelete):
 
     product_id: Mapped[UUID] = mapped_column(ForeignKey("products.id", ondelete="CASCADE"))
     # Only approved images are used for visual matching.
-    status: Mapped[ReviewStatus] = mapped_column(
-        str_enum(ReviewStatus, "review_status"),
-        default=ReviewStatus.PENDING,
+    status: Mapped[ReferenceStatus] = mapped_column(
+        str_enum(ReferenceStatus, "review_status"),
+        default=ReferenceStatus.PENDING,
         server_default="pending",
     )
+    pack_design_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("pack_designs.id", ondelete="CASCADE")
+    )
+    quality_checked_at: Mapped[datetime | None]  # by the worker; review waits for it
+    retake_reasons: Mapped[list[str]] = mapped_column(
+        ARRAY(String(32)), default=list, server_default=text("'{}'")
+    )
+    withdrawn_at: Mapped[datetime | None]
+    withdrawn_by: Mapped[UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    withdrawal_kind: Mapped[WithdrawalKind | None] = mapped_column(
+        str_enum(WithdrawalKind, "withdrawal_kind")
+    )
+    withdrawal_reason: Mapped[str | None] = mapped_column(Text)
     uploaded_by: Mapped[UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
     organization_id: Mapped[UUID | None] = mapped_column(
         ForeignKey("organizations.id", ondelete="SET NULL")

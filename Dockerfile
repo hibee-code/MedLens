@@ -13,10 +13,13 @@ FROM ghcr.io/astral-sh/uv:0.13.6 AS uv
 # ------------------------------------------------------------------------------ builders
 FROM python:3.12.16-slim-trixie AS builder
 COPY --from=uv /uv /usr/local/bin/uv
+# UV_LOCK_TIMEOUT: stages built in parallel share the download cache, and on a slow connection
+# one waits for the other's large wheels (scipy, torch) longer than uv's default 5 minutes.
 ENV UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy \
     UV_PYTHON_DOWNLOADS=never \
-    UV_PROJECT_ENVIRONMENT=/opt/venv
+    UV_PROJECT_ENVIRONMENT=/opt/venv \
+    UV_LOCK_TIMEOUT=1800
 WORKDIR /src
 
 FROM builder AS builder-api

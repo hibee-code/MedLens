@@ -39,6 +39,9 @@ class SignalName(StrEnum):
     # Scored with MEDLENS_VERIFICATION__BARCODE_CHECK_SCORING.
     BARCODE_PRODUCT_MISMATCH = "barcode_product_mismatch"
     BARCODE_SAME_HOLDER_MISMATCH = "barcode_same_holder_mismatch"
+    # The pack looks like one of the product's pack designs while its batch was made in
+    # another's window. Scored with MEDLENS_VERIFICATION__VISUAL_CHECK_SCORING.
+    DESIGN_BATCH_MISMATCH = "design_batch_mismatch"
 
 
 @dataclass(frozen=True, slots=True)
@@ -120,7 +123,10 @@ BARCODE_WEIGHTS: dict[SignalName, float] = {
     SignalName.BARCODE_PRODUCT_MISMATCH: 0.60,
     SignalName.BARCODE_SAME_HOLDER_MISMATCH: 0.25,
 }
-ALL_WEIGHTS: dict[SignalName, float] = WEIGHTS | REGISTER_WEIGHTS | BARCODE_WEIGHTS
+# Proposed 0.25 (awaiting owner review, decision log "Manufacturer reference images"): alone it
+# stays below the suspicious threshold, since a holder's declared switch date can be wrong.
+VISUAL_WEIGHTS: dict[SignalName, float] = {SignalName.DESIGN_BATCH_MISMATCH: 0.25}
+ALL_WEIGHTS: dict[SignalName, float] = WEIGHTS | REGISTER_WEIGHTS | BARCODE_WEIGHTS | VISUAL_WEIGHTS
 # Signals reported to consumers only as the coarse DETAILS_DO_NOT_MATCH_REGISTER: the field is
 # for regulators (analysis.register_check), so the verdict does not teach which field to fix.
 # A likely re-registration (same holder) is not reported to consumers at all.
@@ -131,6 +137,7 @@ _COARSE = frozenset(
 REASON_LEVEL = 0.5
 _SIGNAL_REASONS: dict[SignalName, ReasonCode] = {
     SignalName.BATCH_NOT_DECLARED: ReasonCode.BATCH_NOT_DECLARED,
+    SignalName.DESIGN_BATCH_MISMATCH: ReasonCode.VISUAL_MISMATCH,
     SignalName.EXPIRY_MISMATCH: ReasonCode.EXPIRY_MISMATCH,
     SignalName.BATCH_SPREAD: ReasonCode.BATCH_SEEN_WIDELY,
     SignalName.OUTSIDE_DISTRIBUTION: ReasonCode.OUTSIDE_DISTRIBUTION,
@@ -142,6 +149,11 @@ _REGISTRATION_REASONS = {
     RegistrationStatus.SUSPENDED: ReasonCode.REGISTRATION_SUSPENDED,
     RegistrationStatus.REVOKED: ReasonCode.REGISTRATION_REVOKED,
 }
+
+
+# Confidence factor when the visual similarity falls between the match and mismatch thresholds
+# (owner, 2026-11-30; provisional like the thresholds).
+VISUAL_UNCERTAIN_CONFIDENCE = 0.85
 
 
 class WeightedRuleScorer:
@@ -172,6 +184,7 @@ class WeightedRuleScorer:
             WEIGHTS
             | (REGISTER_WEIGHTS if register_check else {})
             | (BARCODE_WEIGHTS if barcode_check else {})
+            | (VISUAL_WEIGHTS if visual_check else {})
         )
         version = "weighted-rules-v3" if register_check else "weighted-rules-v2"
         version = f"{version}+barcode" if barcode_check else version
@@ -268,7 +281,13 @@ class WeightedRuleScorer:
             if signal.available and name in weights
         )
         coverage = available / total
-        return max(0.0, min(1.0, facts.extraction_confidence * (0.4 + 0.6 * coverage)))
+        confidence = facts.extraction_confidence * (0.4 + 0.6 * coverage)
+        visual = facts.signals.get(SignalName.VISUAL_MISMATCH)
+        if visual is not None and visual.value is not None and 0.0 < visual.value < 1.0:
+            # Between the visual thresholds the pack neither clearly matches nor clearly
+            # differs: a partial penalty (the value) and less confidence.
+            confidence *= VISUAL_UNCERTAIN_CONFIDENCE
+        return max(0.0, min(1.0, confidence))
 
     def _result(
         self,

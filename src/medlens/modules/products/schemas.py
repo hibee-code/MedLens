@@ -2,11 +2,17 @@ from datetime import date, datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import ConfigDict, Field, JsonValue, model_validator
+from pydantic import ConfigDict, Field, JsonValue, StringConstraints, model_validator
 
 from medlens.core.identifiers import NigerianState
-from medlens.core.schemas import InputModel, NafdacNumber, ReadModel, SafeText
-from medlens.modules.products.models import ImageSide, RegistrationStatus, ReviewStatus
+from medlens.core.schemas import BatchNumber, InputModel, NafdacNumber, ReadModel, SafeText
+from medlens.modules.products.models import (
+    ImageSide,
+    ReferenceStatus,
+    RegistrationStatus,
+    ReviewStatus,
+    WithdrawalKind,
+)
 
 _PRODUCT_EXAMPLE: dict[str, JsonValue] = {
     "nafdac_number": "04-0005",
@@ -143,6 +149,10 @@ class ReferenceImageRead(ReadModel):
                     "status": "pending",
                     "created_at": "2026-11-03T09:00:00Z",
                     "reviewed_at": None,
+                    "pack_design_id": "0190a8d4-6f5e-7c3a-9b1e-2f4d6a8c0e70",
+                    "retake_reasons": [],
+                    "withdrawn_at": None,
+                    "withdrawal_kind": None,
                 }
             ]
         }
@@ -151,10 +161,26 @@ class ReferenceImageRead(ReadModel):
     id: UUID
     nafdac_number: str
     side: ImageSide
-    status: ReviewStatus
+    status: ReferenceStatus = Field(
+        description=(
+            "pending (being checked, then awaiting a regulator), needs_retake (failed the "
+            "automatic check: see retake_reasons), approved, rejected or withdrawn."
+        )
+    )
     created_at: datetime
     reviewed_at: datetime | None
     registration_inactive: bool = Field(default=False, description=INACTIVE_REGISTRATION)
+    pack_design_id: UUID | None = None
+    retake_reasons: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Why the automatic check sent the photo back: a quality-gate reason (BLURRY, "
+            "TOO_DARK, TOO_BRIGHT, TOO_SMALL), no_pack_detected or near_duplicate (vary the angle "
+            "or lighting)."
+        ),
+    )
+    withdrawn_at: datetime | None = None
+    withdrawal_kind: WithdrawalKind | None = None
 
 
 class ReviewDecision(InputModel):
@@ -167,7 +193,147 @@ class ReviewDecision(InputModel):
 
     @property
     def status(self) -> ReviewStatus:
+        """For product claims."""
         return ReviewStatus.APPROVED if self.decision == "approve" else ReviewStatus.REJECTED
+
+    @property
+    def reference_status(self) -> ReferenceStatus:
+        """For reference images."""
+        return ReferenceStatus.APPROVED if self.decision == "approve" else ReferenceStatus.REJECTED
+
+
+class WithdrawRequest(InputModel):
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {"reason": "Photo shows the old carton; uploaded by mistake."},
+                {"reason": "Image file corrupted after upload.", "urgency": "technical"},
+            ]
+        }
+    )
+
+    reason: Annotated[SafeText, StringConstraints(min_length=3, max_length=500)]
+    urgency: Literal["technical", "obvious_mistake"] | None = Field(
+        default=None,
+        description=(
+            "Platform admins withdraw only urgently and must say why: a technical reason or an "
+            "obvious mistake."
+        ),
+    )
+
+
+class ShadowRescoreRead(ReadModel):
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {
+                    "scan_id": "0190a8d4-6f5e-7c3a-9b1e-2f4d6a8c0e90",
+                    "scanned_at": "2026-11-20T10:15:00Z",
+                    "status": "done",
+                    "was_verdict": "LIKELY_GENUINE",
+                    "would_be_verdict": "SUSPICIOUS",
+                    "would_be_risk": 0.42,
+                    "changed": True,
+                    "created_at": "2026-11-30T08:00:00Z",
+                }
+            ]
+        }
+    )
+
+    scan_id: UUID
+    scanned_at: datetime
+    status: Literal["pending", "done", "failed"]
+    was_verdict: str | None = Field(description="The verdict clients see now.")
+    would_be_verdict: str | None = Field(
+        description="The verdict today's data gives (no model calls); nothing changes it."
+    )
+    would_be_risk: float | None
+    changed: bool
+    created_at: datetime
+
+
+# ------------------------------------------------------------------ pack designs
+class PackDesignCreate(InputModel):
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {"label": "2024 carton", "sold_loose": True},
+                {
+                    "label": "2026 carton",
+                    "replaces_design_id": "0190a8d4-6f5e-7c3a-9b1e-2f4d6a8c0e70",
+                    "last_old_batch": "EMZ2411",
+                },
+            ]
+        }
+    )
+
+    label: Annotated[SafeText, StringConstraints(min_length=1, max_length=120)]
+    sold_loose: bool = Field(
+        default=True,
+        description=(
+            "Sold out of the box (blisters, bottles, sachets): an inner-pack photo is part of "
+            "the minimum reference set."
+        ),
+    )
+    replaces_design_id: UUID | None = Field(
+        default=None, description="For a redesign: the design this one replaces."
+    )
+    switch_date: date | None = Field(
+        default=None, description="First manufacture date in the new design."
+    )
+    last_old_batch: BatchNumber | None = Field(
+        default=None,
+        description=(
+            "Or: the last batch made in the old design (declared with its manufacture date). "
+            "Neither: the old design stays matchable for 36 months."
+        ),
+    )
+
+    @model_validator(mode="after")
+    def _one_switch(self) -> "PackDesignCreate":
+        if self.switch_date is not None and self.last_old_batch is not None:
+            raise ValueError("give switch_date or last_old_batch, not both")
+        if self.replaces_design_id is None and (self.switch_date or self.last_old_batch):
+            raise ValueError("a switch needs replaces_design_id")
+        return self
+
+
+class PackDesignRead(ReadModel):
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {
+                    "id": "0190a8d4-6f5e-7c3a-9b1e-2f4d6a8c0e71",
+                    "nafdac_number": "04-0289",
+                    "label": "2026 carton",
+                    "sold_loose": True,
+                    "manufactured_from": "2026-01-01",
+                    "manufactured_until": None,
+                    "matchable_until": None,
+                    "replaces_design_id": "0190a8d4-6f5e-7c3a-9b1e-2f4d6a8c0e70",
+                    "visual_ready": False,
+                    "missing_photos": {"front": 2, "back": 2, "inner": 1},
+                    "created_at": "2026-11-30T08:00:00Z",
+                }
+            ]
+        }
+    )
+
+    id: UUID
+    nafdac_number: str
+    label: str
+    sold_loose: bool
+    manufactured_from: date | None
+    manufactured_until: date | None
+    matchable_until: datetime | None
+    replaces_design_id: UUID | None
+    visual_ready: bool = Field(
+        description="Its approved reference set is complete: visual matching uses this design."
+    )
+    missing_photos: dict[str, int] = Field(
+        description="Approved photos the minimum set still lacks, by part (front, back, inner)."
+    )
+    created_at: datetime
 
 
 # ------------------------------------------------------------------ product claims

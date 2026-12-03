@@ -22,6 +22,7 @@ from medlens.adapters.llm import GatewayPackReader
 from medlens.ai.gateway.gateway import LLMGateway
 from medlens.core.config import LLMSettings
 from medlens.modules.products.models import RegistrationStatus
+from medlens.modules.products.pack_designs import DesignWindow
 from medlens.modules.products.register import parse_ingredients
 from medlens.modules.scans.models import Verdict
 from medlens.modules.verification.catalog import (
@@ -30,6 +31,7 @@ from medlens.modules.verification.catalog import (
     BatchSpread,
     GtinOwner,
     ProductFacts,
+    ReferenceMatch,
 )
 from medlens.modules.verification.codes import AdviceCode, ReasonCode
 from medlens.modules.verification.extraction import FieldSource, name_presence
@@ -44,6 +46,7 @@ from medlens.ports.image_analysis import ImageAssessment
 from medlens.ports.ocr import OcrResult
 
 NOW = datetime(2026, 11, 3, 10, 0, tzinfo=UTC)
+ORIGINAL, REDESIGN, REFERENCE_IMAGE = uuid4(), uuid4(), uuid4()
 GS = "\x1d"
 GTIN = "06291041500213"
 PANADOL = ProductFacts(
@@ -61,7 +64,9 @@ class DictCatalog:
     products: list[ProductFacts] = field(default_factory=lambda: [PANADOL, COARTEM])
     batches: dict[UUID, list[BatchFacts]] = field(default_factory=lambda: {PANADOL.id: [BATCH]})
     spread: BatchSpread = SEEN_IN_LAGOS
-    references: dict[UUID, float] = field(default_factory=lambda: {PANADOL.id: 0.93})
+    references: dict[UUID, float | list[ReferenceMatch]] = field(
+        default_factory=lambda: {PANADOL.id: 0.93}
+    )
     alerts: dict[tuple[str, str], AlertFacts] = field(default_factory=dict)
     gtins: dict[str, GtinOwner] = field(default_factory=dict)
 
@@ -96,12 +101,17 @@ class DictCatalog:
     def batch_spread(self, batch_id: UUID, since: datetime, *, exclude_scan: UUID) -> BatchSpread:
         return self.spread
 
-    def reference_similarity(
+    def reference_matches(
         self, product_id: UUID, embedding: list[float], *, model_version: str
-    ) -> float | None:
+    ) -> list[ReferenceMatch]:
         # Cropped and full-photo vectors carry different versions (pack_crop.py).
         assert model_version in {"fake-embedder-1", "fake-embedder-1+packcrop-v1"}
-        return self.references.get(product_id)
+        found = self.references.get(product_id)
+        if found is None:
+            return []
+        if isinstance(found, list):
+            return found
+        return [ReferenceMatch(DesignWindow(ORIGINAL), REFERENCE_IMAGE, found)]
 
 
 @dataclass
@@ -837,3 +847,102 @@ def test_a_barcode_of_the_same_product_or_an_unknown_one_is_no_evidence() -> Non
     assert same.signals_json()["register_check"]["barcode"]["outcome"] == "matched"
     assert unknown.signals_json()["register_check"]["barcode"]["outcome"] == "not_in_register"
     assert none.signals_json()["register_check"]["barcode"]["outcome"] == "unread"
+
+
+# ------------------------------------------------------------------------- visual thresholds
+def test_unclear_photos_stay_with_the_quality_gate_not_the_visual_check() -> None:
+    blurry = ImageAssessment(width=1200, height=1600, blur=12.0, brightness=128.0, phash=1)
+
+    result = outcome(
+        Pack(assessment=blurry),
+        DictCatalog(references={PANADOL.id: 0.1}),
+        visual_check_scoring=True,
+    )
+
+    assert result.score.verdict is Verdict.INCONCLUSIVE
+    assert result.visual_check is None  # the visual check never ran
+    assert "visual" not in stage_outcomes(result)
+
+
+def test_between_the_visual_thresholds_a_partial_penalty_and_less_confidence() -> None:
+    clear = outcome(Pack(), DictCatalog(references={PANADOL.id: 0.93}), visual_check_scoring=True)
+    between = outcome(Pack(), DictCatalog(references={PANADOL.id: 0.72}), visual_check_scoring=True)
+
+    partial = between.signals[SignalName.VISUAL_MISMATCH].value
+    assert partial == pytest.approx((0.85 - 0.72) / (0.85 - 0.60), abs=1e-4)  # linear
+    assert 0.0 < partial < 1.0
+    assert between.score.risk_score > clear.score.risk_score
+    assert between.score.confidence == pytest.approx(clear.score.confidence * 0.85, abs=1e-3)
+
+
+# ------------------------------------------------------------------------- pack designs
+MADE_2025 = replace(BATCH, manufactured_on=date(2025, 6, 1))
+MADE_2026 = replace(BATCH, manufactured_on=date(2026, 6, 1))
+OLD_WINDOW = DesignWindow(ORIGINAL, manufactured_until=date(2025, 12, 31))
+NEW_WINDOW = DesignWindow(REDESIGN, manufactured_from=date(2026, 1, 1))
+OLD_IMAGE, NEW_IMAGE = uuid4(), uuid4()
+
+
+def redesigned(batch: BatchFacts, old: float, new: float) -> DictCatalog:
+    """A product with an old and a new pack design; the pack resembles each as given."""
+    return DictCatalog(
+        batches={PANADOL.id: [batch]},
+        references={
+            PANADOL.id: [
+                ReferenceMatch(OLD_WINDOW, OLD_IMAGE, old),
+                ReferenceMatch(NEW_WINDOW, NEW_IMAGE, new),
+            ]
+        },
+    )
+
+
+def test_a_pack_is_compared_with_the_design_of_its_batch() -> None:
+    old_batch = outcome(Pack(), redesigned(MADE_2025, old=0.92, new=0.40))
+    new_batch = outcome(Pack(), redesigned(MADE_2026, old=0.40, new=0.91))
+
+    assert old_batch.visual_check["pack_design_id"] == str(ORIGINAL)
+    assert old_batch.visual_check["reference_image_id"] == str(OLD_IMAGE)
+    assert old_batch.visual_check["similarity"] == 0.92
+    assert new_batch.visual_check["pack_design_id"] == str(REDESIGN)
+    assert new_batch.visual_check["design_batch_mismatch"] == 0.0
+
+
+def test_a_new_batch_in_the_old_design_is_a_design_batch_mismatch() -> None:
+    catalog = redesigned(MADE_2026, old=0.95, new=0.50)
+
+    recorded = outcome(Pack(), catalog)
+    scored = outcome(Pack(), catalog, visual_check_scoring=True)
+
+    # Recorded either way; scored (weight 0.25, proposed) only with the visual check on.
+    assert recorded.visual_check["design_batch_mismatch"] == 1.0
+    assert recorded.signals[SignalName.VISUAL_MISMATCH].value is None
+    assert SignalName.DESIGN_BATCH_MISMATCH not in recorded.signals
+    assert scored.signals[SignalName.DESIGN_BATCH_MISMATCH].value == 1.0
+    assert scored.score.risk_score > recorded.score.risk_score
+
+
+def test_without_a_known_batch_date_every_design_is_a_candidate() -> None:
+    catalog = redesigned(BATCH, old=0.95, new=0.50)  # BATCH has no manufacture date
+
+    result = outcome(Pack(), catalog, visual_check_scoring=True)
+
+    assert result.visual_check["pack_design_id"] == str(ORIGINAL)
+    assert result.signals[SignalName.DESIGN_BATCH_MISMATCH].value is None  # unknown
+
+
+def test_no_ready_design_for_the_batch_leaves_the_visual_check_unavailable() -> None:
+    catalog = DictCatalog(
+        batches={PANADOL.id: [MADE_2026]},
+        references={PANADOL.id: [ReferenceMatch(OLD_WINDOW, OLD_IMAGE, 0.95)]},
+    )
+
+    result = outcome(Pack(), catalog, visual_check_scoring=True)
+
+    assert result.visual_check["reason"] == "no_design_for_this_batch"
+    assert result.signals[SignalName.VISUAL_MISMATCH].value is None
+
+
+def test_no_complete_reference_set_says_so() -> None:
+    result = outcome(Pack(), DictCatalog(references={}))
+
+    assert result.visual_check["reason"] == "no_complete_reference_set"

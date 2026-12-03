@@ -12,7 +12,7 @@ from celery import Task
 from celery.signals import worker_init, worker_process_init, worker_process_shutdown
 from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import TimeoutError as RedisTimeoutError
-from sqlalchemy import delete, or_, select, text, update
+from sqlalchemy import ColumnElement, delete, or_, select, text, update
 from sqlalchemy.engine import Result
 from sqlalchemy.exc import InterfaceError, OperationalError
 from sqlalchemy.exc import TimeoutError as PoolTimeoutError
@@ -26,15 +26,21 @@ from medlens.modules.hotspots.service import record_snapshots
 from medlens.modules.knowledge.ingestion import backfill_chunk_embeddings
 from medlens.modules.knowledge.ingestion import ingest_document as ingest
 from medlens.modules.organizations.models import Invitation
-from medlens.modules.products.models import ReferenceImage
+from medlens.modules.products.models import ReferenceImage, ReferenceStatus
 from medlens.modules.scans.models import Scan, ScanStatus
-from medlens.modules.verification.pack_crop import visual_embedding, visual_model_version
-from medlens.ports.storage import ObjectNotFoundError, StorageUnavailableError
+from medlens.modules.verification.pack_crop import visual_model_version
+from medlens.ports.storage import StorageUnavailableError
 from medlens.queue import outbox
 from medlens.queue.celery_app import celery_app, task
 from medlens.queue.relay import relay_once
 from medlens.workers.context import context_headers
 from medlens.workers.metrics import mark_process_dead, start_metrics_server
+from medlens.workers.reference_images import (
+    check_and_embed,
+    refresh_all_readiness,
+    shadow_rescore,
+)
+from medlens.workers.reference_images import minimums as reference_minimums
 from medlens.workers.runtime import get_runtime, init_runtime, shutdown_runtime
 
 log = structlog.stdlib.get_logger(__name__)
@@ -117,6 +123,12 @@ def dispatch(event: OutboxEvent) -> None:
                 send("medlens.cases.open", args=[event.aggregate_id], headers=headers)
         case outbox.REFERENCE_IMAGE_UPLOADED:
             send("medlens.reference_images.embed", args=[event.aggregate_id], headers=headers)
+        case outbox.REFERENCE_IMAGE_WITHDRAWN:
+            send(
+                "medlens.reference_images.rescore",
+                args=[event.aggregate_id, payload.get("approved_at"), payload["withdrawn_at"]],
+                headers=headers,
+            )
         case outbox.KNOWLEDGE_DOCUMENT_UPLOADED:
             send("medlens.knowledge.ingest", args=[event.aggregate_id], headers=headers)
         case outbox.SESSIONS_REVOKED:
@@ -152,57 +164,49 @@ def open_case(scan_id: str) -> str | None:
 
 
 @task(name="medlens.reference_images.embed", **_RETRY)
-def embed_reference_image(reference_image_id: str) -> bool:
-    """Perceptual hash and embedding of a reference image; computed on upload, used once a
-    reviewer approves the image."""
+def embed_reference_image(reference_image_id: str) -> str:
+    """The automatic check of an upload (quality gate, pack detection, near-duplicates), then
+    its embedding for visual matching; computed on upload, used once a regulator approves it."""
     runtime = get_runtime()
-    embedder = runtime.embedder
-    if embedder is None:
-        log.warning("reference_image.not_embedded", reason="no image embedding model")
-        return False
     with runtime.sessions() as session, session.begin():
-        image = session.get(ReferenceImage, UUID(reference_image_id), with_for_update=True)
-        if image is None or image.deleted_at is not None:
-            return False
-        crop = runtime.settings.verification.pack_crop
-        model = visual_model_version(embedder, crop=crop)
-        if image.embedding is not None and image.embedding_model_version == model:
-            return False  # already done
-        try:
-            data = runtime.storage.get(image.s3_key)
-        except ObjectNotFoundError:
-            log.warning("reference_image.missing", reference_image_id=reference_image_id)
-            return False
-        image.phash = runtime.analyzer.assess(data).phash
-        # Cropped like scan photos are, so both are compared the same way.
-        image.embedding, cropped = visual_embedding(embedder, data, crop=crop)
-        image.embedding_model_version = model
-        if cropped is not None and not cropped.detected:
-            log.warning(
-                "reference_image.no_pack_detected",
-                reference_image_id=reference_image_id,
-                reason=cropped.reason,
-            )
-    return True
+        return check_and_embed(
+            session,
+            runtime.storage,
+            runtime.analyzer,
+            runtime.embedder,
+            runtime.settings,
+            UUID(reference_image_id),
+        )
 
 
 @task(name="medlens.reference_images.backfill", **_RETRY)
 def backfill_reference_embeddings(limit: int = BACKFILL_BATCH) -> int:
-    """Queue embeddings for reference images that have none, or one from another model (seeded
-    images, uploads made while the model was unavailable, a model change). Hourly in Beat;
-    ``make embeddings`` runs it now. Never mixes models: each image is re-embedded whole
-    by ``embed_reference_image``."""
-    embedder = get_runtime().embedder
-    if embedder is None:
-        log.warning("reference_image.backfill_skipped", reason="no image embedding model")
-        return 0
-    stale = or_(
-        ReferenceImage.embedding.is_(None),
-        ReferenceImage.embedding_model_version.is_distinct_from(
-            visual_model_version(embedder, crop=get_runtime().settings.verification.pack_crop)
-        ),
+    """Hourly in Beat (``make embeddings`` runs it now): queue the check or embedding of
+    reference images that lack one (uploads made while the worker or model was unavailable, a
+    model or cropping change; never mixing models), and re-evaluate every pack design's
+    readiness (the configured minimum set may have changed)."""
+    runtime = get_runtime()
+    with runtime.sessions() as session, session.begin():
+        refresh_all_readiness(session, reference_minimums(runtime.settings))
+    embedder = runtime.embedder
+    unchecked: ColumnElement[bool] = (ReferenceImage.status == ReferenceStatus.PENDING) & (
+        ReferenceImage.quality_checked_at.is_(None)
     )
-    with get_runtime().sessions() as session:
+    stale: ColumnElement[bool]
+    if embedder is None:
+        log.warning("reference_image.backfill_without_model", reason="no image embedding model")
+        stale = unchecked
+    else:
+        version = visual_model_version(embedder, crop=runtime.settings.verification.pack_crop)
+        stale = or_(
+            unchecked,
+            ReferenceImage.status.not_in([ReferenceStatus.NEEDS_RETAKE, ReferenceStatus.WITHDRAWN])
+            & or_(
+                ReferenceImage.embedding.is_(None),
+                ReferenceImage.embedding_model_version.is_distinct_from(version),
+            ),
+        )
+    with runtime.sessions() as session:
         ids = session.scalars(
             select(ReferenceImage.id)
             .where(ReferenceImage.deleted_at.is_(None), stale)
@@ -213,6 +217,23 @@ def backfill_reference_embeddings(limit: int = BACKFILL_BATCH) -> int:
         embed_reference_image.apply_async(args=[str(image_id)])
     log.info("reference_image.backfill_queued", count=len(ids))
     return len(ids)
+
+
+@task(name="medlens.reference_images.rescore", **_RETRY)
+def rescore_after_withdrawal(
+    reference_image_id: str, approved_at: str | None, withdrawn_at: str
+) -> int:
+    """Shadow re-scores of the scans that used a withdrawn reference image, for regulators;
+    the scans themselves never change."""
+    runtime = get_runtime()
+    with runtime.sessions() as session, session.begin():
+        return shadow_rescore(
+            session,
+            UUID(reference_image_id),
+            datetime.fromisoformat(approved_at) if approved_at else None,
+            datetime.fromisoformat(withdrawn_at),
+            runtime.verification.shadow_score,
+        )
 
 
 # --------------------------------------------------------------------------- knowledge

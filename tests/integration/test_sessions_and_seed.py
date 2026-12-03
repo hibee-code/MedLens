@@ -167,7 +167,12 @@ def test_sync_session_scope_commits_and_rolls_back(
 def test_the_seed_withdraws_synthetic_reference_images(migrated_settings: Settings) -> None:
     """Synthetic images are for tests only and never approved as genuine references; an
     earlier seed stored some, and seeding again removes them."""
-    from medlens.modules.products.models import ImageSide, Product, ReferenceImage, ReviewStatus
+    from medlens.modules.products.models import (
+        ImageSide,
+        Product,
+        ReferenceImage,
+        ReferenceStatus,
+    )
     from medlens.seed import SYNTHETIC_REFERENCE_PREFIX
 
     engine = create_sync_engine(migrated_settings.database, application_name="medlens-tests")
@@ -181,7 +186,7 @@ def test_the_seed_withdraws_synthetic_reference_images(migrated_settings: Settin
                     product_id=product.id,
                     side=ImageSide.FRONT,
                     s3_key=f"{SYNTHETIC_REFERENCE_PREFIX}synthetic-{uuid4().hex}.jpg",
-                    status=ReviewStatus.APPROVED,
+                    status=ReferenceStatus.APPROVED,
                 )
             )
             session.flush()

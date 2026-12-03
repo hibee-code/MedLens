@@ -31,7 +31,7 @@ from medlens.modules.verification.pipeline import (
 )
 from medlens.modules.verification.product_cache import ProductCache
 from medlens.modules.verification.repository import SqlCatalog
-from medlens.modules.verification.scoring import WeightedRuleScorer
+from medlens.modules.verification.scoring import Score, WeightedRuleScorer
 from medlens.ports.storage import ObjectNotFoundError, SyncStoragePort
 from medlens.queue import outbox
 
@@ -61,6 +61,8 @@ def pipeline_config(settings: Settings) -> PipelineConfig:
         barcode_check_scoring=verification.barcode_check_scoring,
         pack_crop=verification.pack_crop,
         visual_check_scoring=verification.visual_check_scoring,
+        visual_match=verification.visual_match_threshold,
+        visual_mismatch=verification.visual_mismatch_threshold,
         deadline_seconds=verification.pipeline_timeout_seconds,
     )
 
@@ -102,10 +104,13 @@ class VerificationService:
         *,
         duplicate_window: timedelta = timedelta(hours=24),
         product_cache: ProductCache | None = None,
+        shadow_pipeline: PipelineFactory | None = None,
     ) -> None:
         self._sessions = sessions
         self._storage = storage
         self._pipeline = pipeline
+        # For shadow re-scores: the same pipeline without the vision model (no cost).
+        self._shadow_pipeline = shadow_pipeline or pipeline
         self._duplicate_window = duplicate_window
         self._product_cache = product_cache
 
@@ -172,6 +177,29 @@ class VerificationService:
                 outcome=outcome,
             )
             return Processed(scan.id, outcome, scan.final_verdict)
+
+    def shadow_score(self, scan_id: UUID) -> Score | None:
+        """The score a finished scan would get today (current register, alerts and reference
+        images; no model calls). Saves nothing: shadow re-scores only report it."""
+        with self._sessions() as session:
+            scan = session.scalar(select(Scan).where(Scan.id_window(scan_id)))
+            if scan is None or not scan.image_s3_key:
+                return None
+            try:
+                image = self._storage.get(scan.image_s3_key)
+            except ObjectNotFoundError:
+                return None
+            catalog = SqlCatalog(session, self._product_cache)
+            result = self._shadow_pipeline(catalog).run(
+                ScanInput(
+                    scan_id=scan.id,
+                    image=image,
+                    received_at=scan.created_at,
+                    claimed_nafdac_number=(scan.extracted or {}).get("claimed_nafdac_number"),
+                    state=scan.state.value if scan.state else None,
+                )
+            )
+            return result.score
 
     def _start(self, scan_id: UUID) -> bool:
         """Mark the scan processing (visible to clients). False when it is finished or locked

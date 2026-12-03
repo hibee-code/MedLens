@@ -35,6 +35,8 @@ _MAX_CURSOR_LENGTH = 200
 class Cursor:
     created_at: datetime
     id: UUID
+    # For lists ordered by a rank before time (e.g. shadow re-scores by priority).
+    rank: int | None = None
 
 
 class InvalidCursorError(ValueError):
@@ -49,6 +51,8 @@ def encode_cursor(cursor: Cursor) -> str:
         "t": cursor.created_at.astimezone(UTC).isoformat(),
         "id": str(cursor.id),
     }
+    if cursor.rank is not None:
+        payload["r"] = cursor.rank
     raw = json.dumps(payload, separators=(",", ":")).encode()
     return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
 
@@ -69,7 +73,10 @@ def decode_cursor(token: str) -> Cursor:
         raise InvalidCursorError("unsupported cursor version")
     if created_at.tzinfo is None:
         raise InvalidCursorError("cursor timestamp has no timezone")
-    return Cursor(created_at=created_at.astimezone(UTC), id=cursor_id)
+    rank = payload.get("r")
+    if rank is not None and (not isinstance(rank, int) or isinstance(rank, bool)):
+        raise InvalidCursorError("cursor rank is not an integer")
+    return Cursor(created_at=created_at.astimezone(UTC), id=cursor_id, rank=rank)
 
 
 @dataclass(frozen=True, slots=True)

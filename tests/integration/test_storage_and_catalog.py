@@ -2,7 +2,7 @@
 
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 import pytest
 from purgatory import AsyncCircuitBreakerFactory
@@ -18,8 +18,8 @@ from medlens.modules.products.models import (
     ImageSide,
     Product,
     ReferenceImage,
+    ReferenceStatus,
     RegistrationStatus,
-    ReviewStatus,
 )
 from medlens.modules.scans.models import Scan, ScanStatus
 from medlens.modules.verification.repository import SqlCatalog, hamming
@@ -152,22 +152,39 @@ def test_batches_and_their_spread(session: Session) -> None:
     assert spread.states == frozenset({"NG-LA", "NG-KN"})
 
 
-def test_only_approved_reference_images_of_the_same_model_count(
+def test_reference_matches_are_per_ready_design_approved_and_same_model(
     session: Session, migrated_settings: Settings
 ) -> None:
+    from medlens.modules.products.models import PackDesign
+
     item = product(session, f"Visiol {uuid4().hex[:6]}")
     dimension = migrated_settings.embeddings.image_dimension
-    genuine = [1.0] + [0.0] * (dimension - 1)
-    unrelated = [0.0, 1.0] + [0.0] * (dimension - 2)
-    other = [0.0, 0.0, 1.0] + [0.0] * (dimension - 3)
-    for status, vector, model in (
-        (ReviewStatus.APPROVED, genuine, "clip@onnx"),
-        (ReviewStatus.PENDING, unrelated, "clip@onnx"),
-        (ReviewStatus.APPROVED, other, "clip"),  # not re-embedded yet after a model change
+
+    def axis(index: int) -> list[float]:
+        return [1.0 if position == index else 0.0 for position in range(dimension)]
+
+    ready = PackDesign(product_id=item.id, label="Ready", visual_ready=True)
+    redesign = PackDesign(
+        product_id=item.id,
+        label="Redesign",
+        visual_ready=True,
+        manufactured_from=date(2026, 1, 1),
+    )
+    incomplete = PackDesign(product_id=item.id, label="Incomplete", visual_ready=False)
+    session.add_all([ready, redesign, incomplete])
+    session.flush()
+    for design, status, vector, model in (
+        (ready, ReferenceStatus.APPROVED, axis(0), "clip@onnx"),
+        (ready, ReferenceStatus.APPROVED, axis(1), "clip@onnx"),
+        (ready, ReferenceStatus.PENDING, axis(2), "clip@onnx"),
+        (ready, ReferenceStatus.APPROVED, axis(2), "clip"),  # another model's vector
+        (redesign, ReferenceStatus.APPROVED, axis(3), "clip@onnx"),
+        (incomplete, ReferenceStatus.APPROVED, axis(2), "clip@onnx"),  # set not complete
     ):
         session.add(
             ReferenceImage(
                 product_id=item.id,
+                pack_design_id=design.id,
                 side=ImageSide.FRONT,
                 s3_key=f"reference-images/{uuid4()}.jpg",
                 embedding=vector,
@@ -178,15 +195,20 @@ def test_only_approved_reference_images_of_the_same_model_count(
     session.flush()
     catalog = SqlCatalog(session)
 
-    def similarity(product_id: UUID, vector: list[float], model: str = "clip@onnx") -> float | None:
-        return catalog.reference_similarity(product_id, vector, model_version=model)
+    def matches(vector: list[float], model: str = "clip@onnx") -> dict[str, float]:
+        found = catalog.reference_matches(item.id, vector, model_version=model)
+        return {
+            ("ready" if m.window.design_id == ready.id else "redesign"): round(m.similarity, 4)
+            for m in found
+        }
 
-    assert similarity(item.id, genuine) == pytest.approx(1.0)
-    assert similarity(item.id, unrelated) == pytest.approx(0.0)
-    assert similarity(item.id, other) == pytest.approx(0.0)  # the old model's image is ignored
-    assert similarity(item.id, other, "clip") == pytest.approx(1.0)
-    assert similarity(item.id, genuine, "another-model") is None
-    assert similarity(uuid4(), genuine) is None
+    assert matches(axis(1)) == {"ready": 1.0, "redesign": 0.0}  # each design's closest image
+    assert matches(axis(2)) == {"ready": 0.0, "redesign": 0.0}  # pending, other model, incomplete
+    assert matches(axis(2), "clip") == {"ready": 1.0}
+    found = catalog.reference_matches(item.id, axis(3), model_version="clip@onnx")
+    window = next(m.window for m in found if m.window.design_id == redesign.id)
+    assert window.manufactured_from == date(2026, 1, 1)
+    assert catalog.reference_matches(uuid4(), axis(0), model_version="clip@onnx") == []
 
 
 def test_hamming_distance_handles_signed_hashes() -> None:

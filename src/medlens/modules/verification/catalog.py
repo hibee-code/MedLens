@@ -10,6 +10,7 @@ from typing import Protocol
 from uuid import UUID
 
 from medlens.modules.products.models import RegistrationStatus
+from medlens.modules.products.pack_designs import DesignWindow
 from medlens.modules.products.register import Ingredient
 
 
@@ -64,6 +65,15 @@ class BatchSpread:
     states: frozenset[str]
 
 
+@dataclass(frozen=True, slots=True)
+class ReferenceMatch:
+    """The closest approved reference image of one pack design."""
+
+    window: DesignWindow
+    image_id: UUID
+    similarity: float
+
+
 class Catalog(Protocol):
     def product_by_nafdac(self, nafdac_number: str) -> ProductFacts | None: ...
 
@@ -93,9 +103,10 @@ class Catalog(Protocol):
         mapping's source."""
         ...
 
-    def reference_similarity(
+    def reference_matches(
         self, product_id: UUID, embedding: list[float], *, model_version: str
-    ) -> float | None:
-        """Best cosine similarity to the product's approved reference images embedded by the
-        same model, or None when it has none (vectors of two models are never compared)."""
+    ) -> list[ReferenceMatch]:
+        """Per pack design whose approved reference set is complete (visual_ready), the most
+        similar approved image embedded by the same model (vectors of two models are never
+        compared); empty when there is none."""
         ...

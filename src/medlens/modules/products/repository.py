@@ -7,12 +7,16 @@ from medlens.core.pagination import PageParams
 from medlens.db.repository import Repository
 from medlens.modules.products.models import (
     Batch,
+    ImageSide,
+    PackDesign,
     Product,
     ProductAuthorization,
     ProductClaim,
     ProductGtin,
     ReferenceImage,
+    ReferenceStatus,
 )
+from medlens.modules.scans.models import ShadowRescore
 
 DEFAULT_SIMILARITY_THRESHOLD = 0.3
 
@@ -91,6 +95,64 @@ class ReferenceImageRepository(Repository[ReferenceImage]):
         return await self._first(
             self._select().where(ReferenceImage.id == image_id).with_for_update()
         )
+
+    async def approved_sides(self, design_id: UUID) -> list[ImageSide]:
+        """The sides of a design's approved, current reference images (its reference set)."""
+        rows = await self.session.scalars(
+            select(ReferenceImage.side).where(
+                ReferenceImage.pack_design_id == design_id,
+                ReferenceImage.status == ReferenceStatus.APPROVED,
+                ReferenceImage.deleted_at.is_(None),
+            )
+        )
+        return list(rows)
+
+
+class PackDesignRepository(Repository[PackDesign]):
+    model = PackDesign
+
+    async def for_update(self, design_id: UUID) -> PackDesign | None:
+        return await self._first(self._select().where(PackDesign.id == design_id).with_for_update())
+
+    async def latest(self, product_id: UUID) -> PackDesign | None:
+        """The product's most recently declared design (new uploads default to it)."""
+        return await self._first(
+            self._select()
+            .where(PackDesign.product_id == product_id)
+            .order_by(PackDesign.created_at.desc(), PackDesign.id.desc())
+            .limit(1)
+        )
+
+    async def replaced(self, design_id: UUID) -> bool:
+        """Some other design already replaces this one."""
+        found = await self.session.scalar(
+            select(PackDesign.id).where(PackDesign.replaces_design_id == design_id).limit(1)
+        )
+        return found is not None
+
+
+class ShadowRescoreRepository(Repository[ShadowRescore]):
+    model = ShadowRescore
+
+    async def page_for_image(self, image_id: UUID, params: PageParams) -> list[ShadowRescore]:
+        """Most urgent first (priority: LIKELY_GENUINE that would now be flagged leads), then
+        newest; keyset on (priority, created_at, id)."""
+        statement = select(ShadowRescore).where(ShadowRescore.reference_image_id == image_id)
+        after = params.after
+        if after is not None:
+            rank = after.rank or 0
+            position = tuple_(after.created_at, after.id)
+            statement = statement.where(
+                or_(
+                    ShadowRescore.priority > rank,
+                    (ShadowRescore.priority == rank)
+                    & (tuple_(ShadowRescore.created_at, ShadowRescore.id) < position),
+                )
+            )
+        statement = statement.order_by(
+            ShadowRescore.priority, ShadowRescore.created_at.desc(), ShadowRescore.id.desc()
+        ).limit(params.limit + 1)
+        return list(await self.session.scalars(statement))
 
 
 class ProductClaimRepository(Repository[ProductClaim]):
