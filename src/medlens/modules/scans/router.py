@@ -34,7 +34,7 @@ from medlens.modules.scans.service import (
 )
 from medlens.modules.verification.codes import current_reason_codes
 from medlens.ports.storage import StoragePort
-from medlens.ratelimit.deps import limit_scans
+from medlens.ratelimit.deps import limit_scan_reads, limit_scans
 from medlens.resources import Resources, get_app_settings, get_resources, get_storage
 
 router = api_v1_router("/scans", tags=["scans"])
@@ -192,9 +192,11 @@ async def submit_scan(
         "Your own scans (guests: scans made with the same `X-Device-Id`), your organization's "
         "or, for regulators, scans in their jurisdiction. Everyone gets the verdict, confidence, "
         "reason codes and advice codes; regulators and platform admins also get `analysis`, "
-        "the evidence behind it. Other scans answer 404."
+        "the evidence behind it. Other scans answer 404. Rate-limited (polling once a second "
+        "stays well inside the limit)."
     ),
-    responses=problem_responses(401, 404, 422),
+    responses=problem_responses(401, 404, 422, 429),
+    dependencies=[Depends(limit_scan_reads)],
 )
 async def get_scan(
     scan_id: UUID, actor: OptionalActor, device: DeviceHash, service: ServiceDep

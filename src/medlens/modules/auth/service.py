@@ -64,6 +64,7 @@ from medlens.modules.organizations.models import OrganizationStatus
 from medlens.modules.users.models import User, UserStatus
 from medlens.ports.email import EmailDeliveryError, EmailPort, EmailUnavailableError
 from medlens.queue import outbox
+from medlens.ratelimit.addresses import EmailCodeLimit
 
 log = structlog.stdlib.get_logger(__name__)
 
@@ -163,8 +164,10 @@ class AuthService:
         redis: Redis,
         settings: AuthSettings,
         email: EmailPort,
+        code_limit: EmailCodeLimit | None = None,
     ) -> None:
         self._sessions = sessions
+        self._code_limit = code_limit
         self._keyring = keyring
         self._email = email
         self._settings = settings
@@ -241,6 +244,13 @@ class AuthService:
         return tokens
 
     # ------------------------------------------------------------------ e-mail codes
+    async def check_code_request(self, email: str) -> None:
+        """The per-address limit on e-mailed codes (ratelimit/addresses.py). Called first by
+        every flow that e-mails a code, before it looks the address up, so the answer is the
+        same whether or not the address has an account."""
+        if self._code_limit is not None:
+            await self._code_limit.check(email)
+
     async def _send_code(self, purpose: str, email: str, *, key: str | None = None) -> int:
         """Issue a code for ``purpose`` and e-mail it to ``email``; returns how long it is valid.
         ``key`` scopes the code (default: the address). A refused address gets the same answer
@@ -285,6 +295,7 @@ class AuthService:
         """Consumers sign up and in with a code by e-mail; the account is created on first
         sign-in. The same answer for every address; staff
         accounts get no code (they sign in with a password and MFA)."""
+        await self.check_code_request(email)
         async with UnitOfWork(self._sessions) as uow:
             repo = AuthRepository(uow.session)
             existing = await repo.user_by_email(email)
@@ -407,6 +418,7 @@ class AuthService:
     async def forgot_password(self, email: str, meta: RequestMeta) -> int:
         """E-mails a reset code to an active account with this address; the answer is the same
         for any address."""
+        await self.check_code_request(email)
         async with UnitOfWork(self._sessions) as uow:
             user = await AuthRepository(uow.session).user_by_email(email)
             active = user is not None and user.status is UserStatus.ACTIVE
@@ -462,6 +474,7 @@ class AuthService:
         address another account uses gets no code, and the same answer."""
         if principal.user_id is None:
             raise Forbidden("Only signed-in users can add an e-mail address.")
+        await self.check_code_request(email)
         async with UnitOfWork(self._sessions) as uow:
             owner = await AuthRepository(uow.session).user_by_email(email)
             taken = owner is not None and owner.id != principal.user_id

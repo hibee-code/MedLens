@@ -121,7 +121,8 @@ async def change_password(
         "E-mails a 6-digit code (valid 15 minutes) to the address; confirm it with "
         "`POST /users/me/email/verify`. An address another account uses gets no code (same "
         "answer). With a verified address you can set a password (`POST /auth/password/forgot`) "
-        "and accept invitations sent to it."
+        "and accept invitations sent to it. "
+        "One code per address a minute and five an hour, whoever asks (429 with Retry-After)."
     ),
     responses=problem_responses(401, 403, 422, 429, 503),
     dependencies=[Depends(limit_logins)],

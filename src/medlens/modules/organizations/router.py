@@ -191,7 +191,8 @@ def _cursor(row: Organization | Invitation | Branch) -> Cursor:
         "15 minutes) to verify the address with `POST /organizations/register/verify`. The "
         "organization starts as `pending_verification` and grants nothing until a platform "
         "admin checks the licence and verifies it. An address that already has an account "
-        "gets no new account (the same answer). Rate-limited. Regulators are created by "
+        "gets no new account (the same answer). Rate-limited per client IP, and one code per "
+        "address a minute and five an hour (429 with Retry-After). Regulators are created by "
         "platform admins."
     ),
     responses=problem_responses(409, 422, 429, 503),
@@ -203,6 +204,7 @@ async def register_organization(
     auth: AuthServiceDep,
     meta: RequestMetaDep,
 ) -> EmailCodeSent:
+    await auth.check_code_request(body.admin.email)  # before anything is written or sent
     service = OrganizationService(resources.session_factory, resources.redis)
     expires_in = REGISTRATION_CODE_SECONDS
     if await service.register(body, meta):

@@ -1,4 +1,5 @@
 import asyncio
+from collections.abc import Awaitable, Callable
 
 import httpx
 import pytest
@@ -147,9 +148,48 @@ async def test_the_app_runs_the_monitor_only_when_enabled(
     assert started == [7.5]
 
 
-async def test_metrics_are_exposed_for_the_scraper(client: httpx.AsyncClient) -> None:
-    response = await client.get("/metrics")
+def counting_probe() -> tuple[list[int], Callable[[], Awaitable[None]]]:
+    runs: list[int] = []
 
-    assert response.status_code == 200
-    assert response.headers["content-type"].startswith("text/plain")
-    assert "medlens_auth_revocation_checks_skipped_total" in response.text
+    async def probe() -> None:
+        runs.append(1)
+        await asyncio.sleep(0.01)
+
+    return runs, probe
+
+
+async def test_a_flood_of_readiness_calls_shares_one_probe_run() -> None:
+    runs, probe = counting_probe()
+    service = ReadinessService({"postgres": probe}, timeout_seconds=1, max_age_seconds=0.2)
+
+    reports = await asyncio.gather(*(service.check() for _ in range(50)))
+    assert len(runs) == 1
+    assert {report.status for report in reports} == {"ready"}
+
+    await asyncio.sleep(0.25)  # older than max_age: probed again
+    await service.check()
+    assert len(runs) == 2
+
+
+async def test_without_a_cache_every_readiness_call_probes() -> None:
+    runs, probe = counting_probe()
+    service = ReadinessService({"postgres": probe}, timeout_seconds=1)
+
+    for _ in range(3):
+        await service.check()
+
+    assert len(runs) == 3
+
+
+async def test_the_ready_route_uses_the_apps_shared_service(
+    app: FastAPI, client: httpx.AsyncClient
+) -> None:
+    runs, probe = counting_probe()
+    app.state.readiness = ReadinessService(
+        {"postgres": probe}, timeout_seconds=1, max_age_seconds=5
+    )
+
+    responses = await asyncio.gather(*(client.get("/health/ready") for _ in range(20)))
+
+    assert {response.status_code for response in responses} == {200}
+    assert len(runs) == 1

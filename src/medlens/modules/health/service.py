@@ -3,6 +3,11 @@
 A failed *degradable* dependency leaves the instance serving ("degraded"): the application has
 fallbacks for it, and since every instance shares it, taking them all out of the load balancer
 would turn a partial outage into a full one.
+
+A report is reused for ``max_age_seconds`` (MEDLENS_APP__READINESS_CACHE_SECONDS) and concurrent
+callers wait for one probe run, so a flood of calls cannot multiply into probes of every
+dependency. Probes are not rate-limited: a 429 would make the orchestrator drop a healthy
+instance.
 """
 
 import asyncio
@@ -31,12 +36,28 @@ class ReadinessService:
         *,
         timeout_seconds: float,
         degradable: frozenset[str] = frozenset(),
+        max_age_seconds: float = 0.0,
     ) -> None:
         self._probes = dict(probes)
         self._timeout_seconds = timeout_seconds
         self._degradable = degradable
+        self._max_age_seconds = max_age_seconds
+        self._lock = asyncio.Lock()
+        self._last: tuple[float, ReadinessResponse] | None = None
 
     async def check(self) -> ReadinessResponse:
+        if self._max_age_seconds <= 0:
+            return await self._probe()
+        async with self._lock:  # later callers get the report the first one produced
+            if self._last is not None:
+                at, report = self._last
+                if time.monotonic() - at < self._max_age_seconds:
+                    return report
+            report = await self._probe()
+            self._last = (time.monotonic(), report)
+            return report
+
+    async def _probe(self) -> ReadinessResponse:
         names = list(self._probes)
         results = await asyncio.gather(*(self._run(name) for name in names))
         checks = dict(zip(names, results, strict=True))

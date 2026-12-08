@@ -11,7 +11,8 @@ INFRA := postgres pgbouncer redis minio
 
 .PHONY: help dev-secrets env install install-ml dev test test-unit test-integration lint format typecheck check \
 	openapi migrate seed embeddings greenbook-import-snapshot up infra down logs eval demo test-packs \
-	audit ci dashboard onnx test-models retrieval-eval ocr-benchmark load-test greenbook-add-rows demo-reset eval-image bootstrap-admin visual-calibration
+	audit ci dashboard onnx test-models retrieval-eval ocr-benchmark load-test greenbook-add-rows demo-reset eval-image bootstrap-admin visual-calibration \
+	exposure-check
 
 help: ## Show this help
 	@grep -hE '^[a-zA-Z_.-]+:.*## ' $(MAKEFILE_LIST) | \
@@ -127,6 +128,10 @@ RATE ?= 50
 DURATION ?= 60
 load-test: ## Open-loop load test of a running stack (SCENARIO=reads|scans|mixed RATE=req/s DURATION=s)
 	$(UV) run python scripts/load_test.py --scenario $(SCENARIO) --rate $(RATE) --duration $(DURATION)
+
+exposure-check: ## From OUTSIDE a deployment: no metrics on its public URL or ports (PUBLIC_URL=https://... [HOST=...])
+	@test -n "$(PUBLIC_URL)" || { echo "usage: make exposure-check PUBLIC_URL=https://api.example.org [HOST=203.0.113.7]"; exit 2; }
+	$(UV) run python scripts/check_exposure.py --public-url $(PUBLIC_URL) $(if $(HOST),--host $(HOST))
 
 PHOTOS ?= seed/test_packs
 ENGINES ?= tesseract

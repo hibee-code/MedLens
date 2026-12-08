@@ -22,7 +22,7 @@ from medlens.core.bootstrap import configure_process
 from medlens.core.config import Settings, get_settings
 from medlens.core.devices import DEVICE_HEADER
 from medlens.core.errors import register_exception_handlers
-from medlens.core.metrics import router as metrics_router
+from medlens.core.metrics import serve_metrics
 from medlens.core.middleware import (
     REQUEST_ID_HEADER,
     AccessLogMiddleware,
@@ -95,11 +95,19 @@ log = structlog.stdlib.get_logger(__name__)
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     settings: Settings = app.state.settings
     interval = settings.observability.dependency_probe_interval_seconds
-    async with open_resources(settings) as resources:
+    async with (
+        open_resources(settings) as resources,
+        serve_metrics(
+            settings.observability.api_metrics_port, str(settings.observability.metrics_host)
+        ),
+    ):
         app.state.resources = resources
+        # One readiness service, shared by GET /health/ready (so its short cache is) and the
+        # dependency monitor.
+        app.state.readiness = readiness_service(resources, settings)
         monitor = (
             start_monitor(
-                readiness_service(resources, settings),
+                app.state.readiness,
                 interval_seconds=interval,
                 queues=[resources.scan_queue]
                 + [
@@ -119,6 +127,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             if monitor is not None:
                 await stop_monitor(monitor)
             del app.state.resources
+            del app.state.readiness
             telemetry.flush()
 
 
@@ -142,13 +151,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settings = settings
     register_exception_handlers(app)
     telemetry.instrument_app(app)
-    # HTTP request metrics (served by the /metrics route below), by route template.
-    Instrumentator(
-        excluded_handlers=["/metrics", "/health/.*"], should_group_status_codes=False
-    ).add(_http_metrics()).instrument(app)
+    # HTTP request metrics by route template, served on the metrics port (core/metrics.py).
+    Instrumentator(excluded_handlers=["/health/.*"], should_group_status_codes=False).add(
+        _http_metrics()
+    ).instrument(app)
 
     app.include_router(health_router)
-    app.include_router(metrics_router)
     app.include_router(well_known_router)
     for router in API_V1_ROUTERS:
         app.include_router(router)

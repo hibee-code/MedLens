@@ -17,6 +17,7 @@ import binascii
 import re
 from enum import StrEnum
 from functools import lru_cache
+from ipaddress import IPv4Address
 from typing import Annotated, Any, Literal, Self
 from urllib.parse import quote
 
@@ -25,6 +26,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    IPvAnyAddress,
     SecretStr,
     ValidationError,
     field_validator,
@@ -127,6 +129,9 @@ class AppSettings(_Group):
     max_upload_bytes: int = Field(default=8 * 1024 * 1024, gt=0)
     max_image_pixels: int = Field(default=50_000_000, gt=0)
     readiness_timeout_seconds: float = Field(default=2.0, gt=0, le=30)
+    # GET /health/ready reuses a report this recent (concurrent calls share one probe run), so a
+    # flood of calls cannot multiply into probes of Postgres, Redis and storage. 0: never reuse.
+    readiness_cache_seconds: float = Field(default=1.0, ge=0, le=10)
 
     @model_validator(mode="after")
     def _upload_fits_in_body(self) -> Self:
@@ -221,9 +226,9 @@ class AuthSettings(_Group):
     refresh_token_ttl_days: int = Field(default=30, ge=1, le=90)
     mfa_token_ttl_seconds: int = Field(default=300, ge=60, le=900)
     mfa_issuer: str = "MedLens"
-    # Wrong attempts allowed per one-time code (every code is e-mailed: sign-in, address
-    # verification, password reset, adding an address).
-    otp_max_attempts: int = Field(default=5, ge=1, le=10)
+    # Wrong attempts allowed per e-mailed code (sign-in, address verification, password reset,
+    # adding an address); then the code is invalidated.
+    email_code_max_attempts: int = Field(default=5, ge=1, le=10)
     # How long an e-mailed code stays valid.
     email_code_ttl_seconds: int = Field(default=900, ge=60, le=3600)
     # Progressive lockout: after login_max_failures failed logins within the window (per
@@ -359,6 +364,12 @@ class ObservabilitySettings(_Group):
     sentry_dsn: SecretStr | None = None
     # How often the API probes its dependencies for the medlens_dependency_up metric; 0 = never.
     dependency_probe_interval_seconds: float = Field(default=15.0, ge=0)
+    # The API serves its metrics on this port, never on the app port (core/metrics.py); 0: off.
+    api_metrics_port: int = Field(default=9101, ge=0, le=65535)
+    # The interface the API's and the workers' metrics servers listen on. Loopback by default;
+    # the container images set 0.0.0.0 so Prometheus can reach them on the container network.
+    # On a host without container networking, use the private interface's address.
+    metrics_host: IPvAnyAddress = IPv4Address("127.0.0.1")
     # Celery workers serve their metrics on this port (0: off); see workers/metrics.py.
     worker_metrics_port: int = Field(default=9100, ge=0, le=65535)
 
@@ -371,6 +382,14 @@ class RateLimitSettings(_Group):
     user_scans_per_minute: int = Field(default=30, ge=1)  # per user or API key
     logins_per_minute: int = Field(default=5, ge=1)  # per client IP
     assistant_per_minute: int = Field(default=10, ge=1)  # per user
+    # Public and guest routes without a sign-in limit (decision log "Limits on public routes").
+    refresh_per_minute: int = Field(default=60, ge=1)  # per client IP
+    public_reads_per_minute: int = Field(default=120, ge=1)  # product lookups, per client IP
+    scan_reads_per_minute: int = Field(default=120, ge=1)  # per client IP, or per user or key
+    # Codes e-mailed to one address, whoever asks and from wherever: at most one per cooldown
+    # and email_codes_per_hour per hour. Fail closed, like sign-in.
+    email_code_cooldown_seconds: int = Field(default=60, ge=1, le=3600)
+    email_codes_per_hour: int = Field(default=5, ge=1)
 
 
 class CryptoSettings(_Group):

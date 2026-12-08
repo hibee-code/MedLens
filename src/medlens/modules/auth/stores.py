@@ -36,7 +36,7 @@ class EmailCodeStore:
     def __init__(self, redis: Redis, settings: AuthSettings) -> None:
         self._redis = redis
         self._ttl = settings.email_code_ttl_seconds
-        self._max_attempts = settings.otp_max_attempts
+        self._max_attempts = settings.email_code_max_attempts
 
     @staticmethod
     def _key(purpose: str, email: str) -> str:

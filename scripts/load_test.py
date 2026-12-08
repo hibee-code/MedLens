@@ -12,8 +12,9 @@ Scenarios:
 
 Reported per request type: count, statuses, achieved rate, latency p50/p90/p95/p99/max; for
 scans also the share answered within the fast path (200) and the end-to-end time to a verdict;
-the scan queue's peak depth (from /metrics). Arrivals that would exceed --max-in-flight are
-counted as dropped: the client, not the server, could not keep up.
+the scan queue's peak depth (from the API's metrics port, --metrics-url; null when
+unreachable). Arrivals that would exceed --max-in-flight are counted as dropped: the client, not
+the server, could not keep up.
 
 Run against a stack with rate limits off (they are per IP, and the test comes from one):
 MEDLENS_RATELIMIT__ENABLED=false. The test client shares the machine with the stack when run
@@ -52,7 +53,7 @@ class Stats:
     fast_path: int = 0
     verdicts: Counter[str] = field(default_factory=Counter)
     dropped: int = 0
-    queue_peak: float = 0.0
+    queue_peak: float | None = None  # None: the metrics port was never reachable
 
     def record(self, name: str, status: str, seconds: float) -> None:
         self.statuses[name][status] += 1
@@ -185,13 +186,16 @@ async def scan(
     stats.verdicts["not finished in 120 s"] += 1
 
 
-async def watch_queue(client: httpx.AsyncClient, stats: Stats, stop: asyncio.Event) -> None:
+async def watch_queue(
+    client: httpx.AsyncClient, metrics_url: str, stats: Stats, stop: asyncio.Event
+) -> None:
     while not stop.is_set():
         try:
-            text = (await client.get("/metrics")).text
+            text = (await client.get(metrics_url)).text
             for line in text.splitlines():
                 if line.startswith('medlens_queue_depth{queue="scans.pipeline"}'):
-                    stats.queue_peak = max(stats.queue_peak, float(line.split()[-1]))
+                    depth = float(line.split()[-1])
+                    stats.queue_peak = max(stats.queue_peak or 0.0, depth)
         except httpx.HTTPError:
             pass
         with contextlib.suppress(TimeoutError):
@@ -207,7 +211,7 @@ async def run(args: argparse.Namespace) -> tuple[Stats, float]:
     )
     async with httpx.AsyncClient(base_url=args.base_url, timeout=60, limits=limits) as client:
         stop = asyncio.Event()
-        watcher = asyncio.create_task(watch_queue(client, stats, stop))
+        watcher = asyncio.create_task(watch_queue(client, args.metrics_url, stats, stop))
         in_flight: set[asyncio.Task[None]] = set()
         started = time.perf_counter()
         next_at = started
@@ -254,13 +258,19 @@ def merge(parts: list[tuple[Stats, float]]) -> tuple[Stats, float]:
         total.fast_path += stats.fast_path
         total.verdicts.update(stats.verdicts)
         total.dropped += stats.dropped
-        total.queue_peak = max(total.queue_peak, stats.queue_peak)
+        if stats.queue_peak is not None:
+            total.queue_peak = max(total.queue_peak or 0.0, stats.queue_peak)
     return total, max(elapsed for _, elapsed in parts)
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--base-url", default="http://127.0.0.1:8000")
+    parser.add_argument(
+        "--metrics-url",
+        default="http://127.0.0.1:9101/metrics",
+        help="the API's metrics port (internal: not on the app port), for the scan queue's depth",
+    )
     parser.add_argument("--scenario", choices=["reads", "scans", "mixed"], default="reads")
     parser.add_argument("--rate", type=float, default=50.0, help="arrivals per second")
     parser.add_argument("--duration", type=float, default=60.0, help="seconds of arrivals")

@@ -31,11 +31,13 @@ def registry() -> CollectorRegistry:
 
 def start_metrics_server(**_: Any) -> None:
     """``worker_init`` (main process, before the pool forks)."""
-    port = get_settings().observability.worker_metrics_port
+    observability = get_settings().observability
+    port = observability.worker_metrics_port
     if not port:
         return
-    start_http_server(port, registry=registry())
-    log.info("worker.metrics_serving", port=port)
+    host = str(observability.metrics_host)
+    start_http_server(port, host, registry=registry())
+    log.info("worker.metrics_serving", host=host, port=port)
 
 
 def mark_process_dead(**_: Any) -> None:

@@ -261,9 +261,16 @@ ingredient outside both reads as unread, not as a mismatch.
 
 ## Operations
 
-* **Metrics.** The API serves `/metrics` on its port (do not route it publicly); workers serve
-  all pool processes' metrics on port 9100. HTTP, scans and stages, queue depth, outbox
-  dead letters, failed tasks, LLM spend against the daily budget, cache hits.
+* **Metrics.** The API serves `/metrics` on its own port, 9101
+  (`MEDLENS_OBSERVABILITY__API_METRICS_PORT`), never on the app port 8000; workers serve all pool
+  processes' metrics on port 9100. Both listen on loopback unless
+  `MEDLENS_OBSERVABILITY__METRICS_HOST` says otherwise (the container images set `0.0.0.0`).
+  Neither port may be published or routed publicly: before approving a deployment, run
+  `make exposure-check PUBLIC_URL=https://...` from outside its network. HTTP, scans and stages,
+  queue depth, outbox dead letters, failed tasks, LLM spend against the daily budget, cache hits.
+* **Rate limits.** Every route a stranger can call is rate-limited, or listed with the reason it
+  is not, in `tests/unit/test_route_auth.py` (decision log "Limits on public routes"). Codes
+  e-mailed to one address are limited per address, whoever asks.
 * **Alerts and dashboard.** `docker/observability/alerts.yml` (Redis down, skipped revocation
   checks, scan backlog and full queue, slow or failing scans, dead letters, failing tasks, LLM
   budget nearly spent or spent, LLM errors, HTTP 5xx). Grafana provisions the MedLens dashboard

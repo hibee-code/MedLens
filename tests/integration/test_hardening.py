@@ -7,6 +7,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
+from prometheus_client import generate_latest
 from redis.asyncio import Redis
 
 from medlens.ai.gateway.ledger import AsyncLedger, CallRecord
@@ -150,7 +151,7 @@ async def test_metrics_include_http_and_scan_metrics(api: Api) -> None:
         UUID(response.json()["id"])
     )
 
-    metrics = (await api.client.get("/metrics")).text
+    metrics = generate_latest().decode()  # what the metrics port serves (same process)
 
     assert "http_requests_total" in metrics
     assert 'handler="/api/v1/scans"' in metrics

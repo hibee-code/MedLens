@@ -48,6 +48,8 @@ def settings_groups(**groups: dict[str, Any]) -> dict[str, dict[str, Any]]:
     unless ``app`` says otherwise."""
     merged = {name: {**values, **groups.pop(name, {})} for name, values in secret_groups().items()}
     merged["app"] = {"environment": "test", **groups.pop("app", {})}
+    # Every test app runs its lifespan: no metrics server on a fixed port unless a test asks.
+    merged["observability"] = {"api_metrics_port": 0, **groups.pop("observability", {})}
     return {**merged, **groups}
 
 

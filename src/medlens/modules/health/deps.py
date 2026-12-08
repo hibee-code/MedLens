@@ -1,14 +1,13 @@
 from functools import partial
-from typing import Annotated
 
-from fastapi import Depends
+from fastapi import Request
 
 from medlens.adapters.s3 import check_bucket
 from medlens.cache.redis import ping_redis
 from medlens.core.config import Settings
 from medlens.db.session import ping_database
 from medlens.modules.health.service import ReadinessService
-from medlens.resources import Resources, get_app_settings, get_resources
+from medlens.resources import Resources
 
 
 def readiness_service(resources: Resources, settings: Settings) -> ReadinessService:
@@ -23,11 +22,11 @@ def readiness_service(resources: Resources, settings: Settings) -> ReadinessServ
         # fails open for consumers and falls back to Postgres for privileged sessions, and
         # sign-in by e-mailed code answers 503.
         degradable=frozenset({"redis"}),
+        max_age_seconds=settings.app.readiness_cache_seconds,
     )
 
 
-def get_readiness_service(
-    resources: Annotated[Resources, Depends(get_resources)],
-    settings: Annotated[Settings, Depends(get_app_settings)],
-) -> ReadinessService:
-    return readiness_service(resources, settings)
+def get_readiness_service(request: Request) -> ReadinessService:
+    """The one instance the app's lifespan created, so its cached report is shared."""
+    service: ReadinessService = request.app.state.readiness
+    return service

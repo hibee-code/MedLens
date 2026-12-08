@@ -27,6 +27,7 @@ from medlens.core.request_meta import RequestMeta, get_request_meta
 from medlens.core.security import InvalidTokenError
 from medlens.modules.auth.principal import Principal
 from medlens.modules.auth.service import SESSION_ENDED, AuthService
+from medlens.ratelimit.addresses import EmailCodeLimit
 from medlens.resources import Resources, get_app_settings, get_resources
 
 _bearer = HTTPBearer(
@@ -52,6 +53,7 @@ def get_auth_service(
         redis=resources.redis,
         settings=settings.auth,
         email=resources.email,
+        code_limit=EmailCodeLimit(resources.rate_limiter, settings.ratelimit),
     )
 
 

@@ -5,6 +5,29 @@ decision log (CLAUDE.md §9).
 
 ## Unreleased (2026-11-18)
 
+### Changed (2026-12-08)
+
+- **Renamed setting:** `MEDLENS_AUTH__OTP_MAX_ATTEMPTS` is now
+  `MEDLENS_AUTH__EMAIL_CODE_MAX_ATTEMPTS` (wrong attempts per e-mailed code). The old name, set
+  to a value, stops the API at startup; rename it in each environment.
+
+### Changed (2026-12-07)
+
+- **Metrics moved off the app port:** the API serves `/metrics` on port 9101
+  (`MEDLENS_OBSERVABILITY__API_METRICS_PORT`, 0: off); `/metrics` on port 8000 now answers 404.
+  Point scrapers at `<api>:9101/metrics`; keep that port off the load balancer. A port already
+  in use stops the API at startup. `scripts/load_test.py` takes `--metrics-url`.
+- **Metrics listen on loopback by default** (`MEDLENS_OBSERVABILITY__METRICS_HOST`, API and
+  workers); the container images set `0.0.0.0`. `make exposure-check PUBLIC_URL=...` checks a
+  deployment from outside: no `/metrics` on the public URL, ports 9100 and 9101 closed.
+- **New rate limits (429 with Retry-After):** `POST /auth/refresh` (60/min per IP),
+  `GET /products` and `GET /products/{nafdac}` (120/min per IP, shared),
+  `GET /scans/{id}` (120/min per IP for guests, per user or key when signed in). Codes e-mailed
+  to one address (sign-in, password reset, organization registration, adding an address): one a
+  minute and five an hour per address, whoever asks.
+- **`GET /health/ready`** reuses its report for up to 1 s
+  (`MEDLENS_APP__READINESS_CACHE_SECONDS`); concurrent calls share one probe run.
+
 ### Changed (2026-12-02)
 
 - **Shadow re-scores reach every affected scan:** batches of 1,000, LIKELY_GENUINE first; the

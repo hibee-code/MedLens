@@ -72,9 +72,13 @@ RUN apt-get update \
 RUN groupadd --system --gid 10001 medlens \
  && useradd --system --uid 10001 --gid medlens --home-dir /app --no-create-home \
       --shell /usr/sbin/nologin medlens
+# Metrics servers listen on every interface inside the container so Prometheus can reach them on
+# the container network (the default outside a container is loopback). Never publish or route
+# their ports (API 9101, workers 9100) publicly: scripts/check_exposure.py checks a deployment.
 ENV PATH="/opt/venv/bin:${PATH}" \
     PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONUNBUFFERED=1
+    PYTHONUNBUFFERED=1 \
+    MEDLENS_OBSERVABILITY__METRICS_HOST=0.0.0.0
 WORKDIR /app
 
 FROM runtime AS api
@@ -84,6 +88,8 @@ COPY alembic.ini ./
 COPY migrations ./migrations
 USER medlens
 EXPOSE 8000
+# Prometheus metrics (MEDLENS_OBSERVABILITY__API_METRICS_PORT): internal only, never routed.
+EXPOSE 9101
 # --proxy-headers trusts X-Forwarded-For/-Proto only from FORWARDED_ALLOW_IPS. Set it to the load
 # balancer's address in each deployment; the default trusts nobody but localhost.
 ENV FORWARDED_ALLOW_IPS=127.0.0.1

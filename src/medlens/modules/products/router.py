@@ -54,6 +54,7 @@ from medlens.modules.rbac.deps import CurrentActor, require_permissions
 from medlens.modules.rbac.permissions import Permission
 from medlens.modules.scans.models import ShadowRescore, ShadowStatus
 from medlens.ports.storage import StoragePort
+from medlens.ratelimit.deps import limit_public_reads
 from medlens.resources import Resources, get_app_settings, get_resources, get_storage
 
 router = api_v1_router("/products", tags=["products"])
@@ -190,9 +191,10 @@ def _cursor(row: Product | ReferenceImage) -> Cursor:
         "With `query`: an exact NAFDAC number match first, otherwise products whose brand or "
         "generic name is similar (trigram similarity, best first), at most `limit` results and "
         "no further pages. Without `query`: every product, newest first, cursor paginated. "
-        "Public: no authentication needed."
+        "Public: no authentication needed. Rate-limited per client IP."
     ),
-    responses=problem_responses(422),
+    responses=problem_responses(422, 429),
+    dependencies=[Depends(limit_public_reads)],
 )
 async def list_products(
     resources: ResourcesDep,
@@ -222,8 +224,11 @@ async def list_products(
     "/{nafdac_number}",
     response_model=ProductRead,
     summary="Look up a product by NAFDAC number",
-    description="The registration record. Public: no authentication needed.",
-    responses=problem_responses(404),
+    description=(
+        "The registration record. Public: no authentication needed. Rate-limited per client IP."
+    ),
+    responses=problem_responses(404, 429),
+    dependencies=[Depends(limit_public_reads)],
 )
 async def get_product(nafdac_number: NafdacPath, resources: ResourcesDep) -> ProductRead:
     service = ProductService(resources.session_factory)

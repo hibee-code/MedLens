@@ -55,6 +55,8 @@ def test_prometheus_loads_the_rules_and_scrapes_the_api() -> None:
 
     assert SCRAPE["rule_files"] == ["/etc/prometheus/alerts.yml"]
     assert jobs["api"]["metrics_path"] == "/metrics"
+    # The metrics port, not the app port (8000) the load balancer routes.
+    assert jobs["api"]["static_configs"] == [{"targets": ["api:9101"]}]
 
 
 def test_operations_are_alerted() -> None:

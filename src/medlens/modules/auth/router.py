@@ -42,7 +42,7 @@ from medlens.modules.auth.service import MfaChallenge, SessionTokens
 from medlens.modules.rbac.access import Actor
 from medlens.modules.rbac.deps import require_permissions
 from medlens.modules.rbac.permissions import Permission
-from medlens.ratelimit.deps import limit_logins
+from medlens.ratelimit.deps import limit_logins, limit_refresh
 from medlens.resources import Resources, get_resources
 
 router = api_v1_router("/auth", tags=["auth"])
@@ -124,7 +124,8 @@ EMAIL_SENT = "If the address can receive e-mail, a code is on its way."
         "How consumers sign up and in: a 6-digit code by e-mail (valid 15 minutes). The answer "
         "is the same for every address, and the account is created on first sign-in. Staff "
         "accounts get no code: they sign in with e-mail, password and an authenticator app. "
-        "MedLens sends no SMS."
+        "MedLens sends no SMS. "
+        "One code per address a minute and five an hour, whoever asks (429 with Retry-After)."
     ),
     responses=problem_responses(422, 429, 503),
     dependencies=[Depends(limit_logins)],
@@ -161,7 +162,8 @@ async def verify_email_otp(
     description=(
         "E-mails a 6-digit reset code (valid 15 minutes) to an account with this address. The "
         "answer is the same for any address. Phone accounts that added an e-mail address set "
-        "their first password this way."
+        "their first password this way. "
+        "One code per address a minute and five an hour, whoever asks (429 with Retry-After)."
     ),
     responses=problem_responses(422, 429, 503),
     dependencies=[Depends(limit_logins)],
@@ -292,9 +294,10 @@ async def regenerate_recovery_codes(
     description=(
         "Returns a new access token and a new refresh token; the old refresh token stops "
         "working. Presenting a refresh token that was already used ends the whole session "
-        "(it signals a stolen token)."
+        "(it signals a stolen token). Rate-limited per client IP."
     ),
-    responses=problem_responses(401, 422),
+    responses=problem_responses(401, 422, 429),
+    dependencies=[Depends(limit_refresh)],
 )
 async def refresh(
     body: RefreshRequest, auth: AuthServiceDep, meta: RequestMetaDep

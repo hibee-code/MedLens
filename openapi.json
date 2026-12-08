@@ -258,7 +258,7 @@
           "auth"
         ],
         "summary": "Send a sign-in code by e-mail",
-        "description": "How consumers sign up and in: a 6-digit code by e-mail (valid 15 minutes). The answer is the same for every address, and the account is created on first sign-in. Staff accounts get no code: they sign in with e-mail, password and an authenticator app. MedLens sends no SMS.",
+        "description": "How consumers sign up and in: a 6-digit code by e-mail (valid 15 minutes). The answer is the same for every address, and the account is created on first sign-in. Staff accounts get no code: they sign in with e-mail, password and an authenticator app. MedLens sends no SMS. One code per address a minute and five an hour, whoever asks (429 with Retry-After).",
         "operationId": "auth-request_email_otp",
         "requestBody": {
           "content": {
@@ -486,7 +486,7 @@
           "auth"
         ],
         "summary": "Get a password-reset code by e-mail",
-        "description": "E-mails a 6-digit reset code (valid 15 minutes) to an account with this address. The answer is the same for any address. Phone accounts that added an e-mail address set their first password this way.",
+        "description": "E-mails a 6-digit reset code (valid 15 minutes) to an account with this address. The answer is the same for any address. Phone accounts that added an e-mail address set their first password this way. One code per address a minute and five an hour, whoever asks (429 with Retry-After).",
         "operationId": "auth-forgot_password",
         "requestBody": {
           "content": {
@@ -1189,7 +1189,7 @@
           "auth"
         ],
         "summary": "Rotate the refresh token",
-        "description": "Returns a new access token and a new refresh token; the old refresh token stops working. Presenting a refresh token that was already used ends the whole session (it signals a stolen token).",
+        "description": "Returns a new access token and a new refresh token; the old refresh token stops working. Presenting a refresh token that was already used ends the whole session (it signals a stolen token). Rate-limited per client IP.",
         "operationId": "auth-refresh",
         "requestBody": {
           "content": {
@@ -1254,6 +1254,24 @@
                       "type": "less_than_equal"
                     }
                   ]
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limit exceeded; retry after the `Retry-After` header.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                },
+                "example": {
+                  "type": "urn:medlens:problem:rate-limited",
+                  "title": "Too many requests",
+                  "status": 429,
+                  "detail": "Rate limit exceeded; retry after the `Retry-After` header.",
+                  "instance": "/api/v1/scans/0190a8d4-6f5e-7c3a-9b1e-2f4d6a8c0e12",
+                  "request_id": "0190a8d4-6f5e-7c3a-9b1e-2f4d6a8c0e13"
                 }
               }
             }
@@ -2182,7 +2200,7 @@
           "users"
         ],
         "summary": "Add an e-mail address to your account",
-        "description": "E-mails a 6-digit code (valid 15 minutes) to the address; confirm it with `POST /users/me/email/verify`. An address another account uses gets no code (same answer). With a verified address you can set a password (`POST /auth/password/forgot`) and accept invitations sent to it.",
+        "description": "E-mails a 6-digit code (valid 15 minutes) to the address; confirm it with `POST /users/me/email/verify`. An address another account uses gets no code (same answer). With a verified address you can set a password (`POST /auth/password/forgot`) and accept invitations sent to it. One code per address a minute and five an hour, whoever asks (429 with Retry-After).",
         "operationId": "users-add_email",
         "requestBody": {
           "content": {
@@ -2942,7 +2960,7 @@
           "organizations"
         ],
         "summary": "Register your organization (public sign-up form)",
-        "description": "For pharmacies, PPMVs, clinics, manufacturers and distributors: the organization, its licence number and its first administrator, who gets a 6-digit code by e-mail (valid 15 minutes) to verify the address with `POST /organizations/register/verify`. The organization starts as `pending_verification` and grants nothing until a platform admin checks the licence and verifies it. An address that already has an account gets no new account (the same answer). Rate-limited. Regulators are created by platform admins.",
+        "description": "For pharmacies, PPMVs, clinics, manufacturers and distributors: the organization, its licence number and its first administrator, who gets a 6-digit code by e-mail (valid 15 minutes) to verify the address with `POST /organizations/register/verify`. The organization starts as `pending_verification` and grants nothing until a platform admin checks the licence and verifies it. An address that already has an account gets no new account (the same answer). Rate-limited per client IP, and one code per address a minute and five an hour (429 with Retry-After). Regulators are created by platform admins.",
         "operationId": "organizations-register_organization",
         "requestBody": {
           "content": {
@@ -5689,7 +5707,7 @@
           "products"
         ],
         "summary": "Search registered products",
-        "description": "With `query`: an exact NAFDAC number match first, otherwise products whose brand or generic name is similar (trigram similarity, best first), at most `limit` results and no further pages. Without `query`: every product, newest first, cursor paginated. Public: no authentication needed.",
+        "description": "With `query`: an exact NAFDAC number match first, otherwise products whose brand or generic name is similar (trigram similarity, best first), at most `limit` results and no further pages. Without `query`: every product, newest first, cursor paginated. Public: no authentication needed. Rate-limited per client IP.",
         "operationId": "products-list_products",
         "parameters": [
           {
@@ -5784,6 +5802,24 @@
                 }
               }
             }
+          },
+          "429": {
+            "description": "Rate limit exceeded; retry after the `Retry-After` header.",
+            "content": {
+              "application/problem+json": {
+                "example": {
+                  "type": "urn:medlens:problem:rate-limited",
+                  "title": "Too many requests",
+                  "status": 429,
+                  "detail": "Rate limit exceeded; retry after the `Retry-After` header.",
+                  "instance": "/api/v1/scans/0190a8d4-6f5e-7c3a-9b1e-2f4d6a8c0e12",
+                  "request_id": "0190a8d4-6f5e-7c3a-9b1e-2f4d6a8c0e13"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
           }
         }
       }
@@ -5794,7 +5830,7 @@
           "products"
         ],
         "summary": "Look up a product by NAFDAC number",
-        "description": "The registration record. Public: no authentication needed.",
+        "description": "The registration record. Public: no authentication needed. Rate-limited per client IP.",
         "operationId": "products-get_product",
         "parameters": [
           {
@@ -5830,6 +5866,24 @@
                   "title": "Resource not found",
                   "status": 404,
                   "detail": "The resource does not exist or is not visible to the caller.",
+                  "instance": "/api/v1/scans/0190a8d4-6f5e-7c3a-9b1e-2f4d6a8c0e12",
+                  "request_id": "0190a8d4-6f5e-7c3a-9b1e-2f4d6a8c0e13"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limit exceeded; retry after the `Retry-After` header.",
+            "content": {
+              "application/problem+json": {
+                "example": {
+                  "type": "urn:medlens:problem:rate-limited",
+                  "title": "Too many requests",
+                  "status": 429,
+                  "detail": "Rate limit exceeded; retry after the `Retry-After` header.",
                   "instance": "/api/v1/scans/0190a8d4-6f5e-7c3a-9b1e-2f4d6a8c0e12",
                   "request_id": "0190a8d4-6f5e-7c3a-9b1e-2f4d6a8c0e13"
                 },
@@ -8793,7 +8847,7 @@
           "scans"
         ],
         "summary": "Get a scan's status and verdict",
-        "description": "Your own scans (guests: scans made with the same `X-Device-Id`), your organization's or, for regulators, scans in their jurisdiction. Everyone gets the verdict, confidence, reason codes and advice codes; regulators and platform admins also get `analysis`, the evidence behind it. Other scans answer 404.",
+        "description": "Your own scans (guests: scans made with the same `X-Device-Id`), your organization's or, for regulators, scans in their jurisdiction. Everyone gets the verdict, confidence, reason codes and advice codes; regulators and platform admins also get `analysis`, the evidence behind it. Other scans answer 404. Rate-limited (polling once a second stays well inside the limit).",
         "operationId": "scans-get_scan",
         "security": [
           {
@@ -8904,6 +8958,24 @@
                 },
                 "schema": {
                   "$ref": "#/components/schemas/ValidationProblemDetail"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limit exceeded; retry after the `Retry-After` header.",
+            "content": {
+              "application/problem+json": {
+                "example": {
+                  "type": "urn:medlens:problem:rate-limited",
+                  "title": "Too many requests",
+                  "status": 429,
+                  "detail": "Rate limit exceeded; retry after the `Retry-After` header.",
+                  "instance": "/api/v1/scans/0190a8d4-6f5e-7c3a-9b1e-2f4d6a8c0e12",
+                  "request_id": "0190a8d4-6f5e-7c3a-9b1e-2f4d6a8c0e13"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
                 }
               }
             }

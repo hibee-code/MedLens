@@ -7,7 +7,7 @@
 * MEDLENS_OBSERVABILITY__SENTRY_DSN: unhandled errors from the API and the workers, without
   request bodies, local variables or personal data.
 
-Health probes and /metrics are not traced.
+Health probes are not traced (metrics are served on their own port, outside the app).
 
 No personal data leaves in either (tests/unit/test_telemetry.py sends some and checks):
 every span passes RedactingSpanExporter (no client IPs or user agents, no query strings, Redis
@@ -35,7 +35,7 @@ from medlens.core.config import Settings
 from medlens.core.pii import scrub_secrets_and_pii
 
 log = structlog.stdlib.get_logger(__name__)
-_UNTRACED_URLS = "health/.*,metrics"
+_UNTRACED_URLS = "health/.*"
 _state: dict[str, Any] = {"provider": None, "sentry": False}
 
 

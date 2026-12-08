@@ -252,10 +252,12 @@ def test_worker_metrics_use_the_multiprocess_directory(
 def test_the_worker_metrics_server_starts_only_with_a_port(
     monkeypatch: pytest.MonkeyPatch, settings_factory: Any
 ) -> None:
-    started: list[int] = []
+    started: list[tuple[int, str]] = []
     monkeypatch.delenv(worker_metrics.MULTIPROC_ENV, raising=False)
     monkeypatch.setattr(
-        worker_metrics, "start_http_server", lambda port, registry: started.append(port)
+        worker_metrics,
+        "start_http_server",
+        lambda port, addr, registry: started.append((port, addr)),
     )
 
     for port in (0, 9200):
@@ -265,7 +267,7 @@ def test_the_worker_metrics_server_starts_only_with_a_port(
         )
         worker_metrics.start_metrics_server()
 
-    assert started == [9200]
+    assert started == [(9200, "127.0.0.1")]  # loopback unless configured (images: 0.0.0.0)
 
 
 # ------------------------------------------------------------------------- response schemas
